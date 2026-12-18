@@ -32,10 +32,26 @@ Node key rotation uses `identity.rotation.requested.v1`, signed with the current
 key, carrying the replacement public key and a proof signed by that replacement
 key over the same rotation intent. The authority approves or refuses it. A signed
 `identity.rotation.completed.v1` names the old and new key IDs, node ID, effective
-time and old-key receive deadline. The old key may verify already signed retries
-until that deadline; it may not authorize new application actions after rotation.
-If a key is compromised, the authority revokes it immediately and retries signed
-only with that key cease. Unknown work outcomes remain uncertain; changing keys
+time and old-key receive deadline. From the effective time the old key is
+retiring (core section 2). Until the deadline a receiver admits an old-key
+envelope only as a duplicate of a message that it already recorded. A receiver
+cannot trust `created_at` to tell an old retry from a new message, so it answers
+every other old-key envelope with `key_retired`. The sender then signs that body
+as a new message with the new key. If a key is compromised, the authority
+revokes it immediately. A revoked key verifies nothing, and retries signed only
+with that key cease.
+
+A node applies `identity.rotation.completed.v1` and `authority.revoked.v1` to
+its trust store in the same commit that records the message, before it admits
+any later envelope (core section 2). The authority sends both messages to every
+enrolled node that holds the affected key, and retries each one until it has a
+valid receipt. A node that the authority cannot reach keeps its old trust store.
+That node can still give a `stored` receipt to an old-key message. The online
+check limits the damage only in part: a revoked grant, session or membership
+fails every later check and use at the authority, but a check does not name the
+signing key, so a key revocation alone does not fail it. When a key is
+compromised, the authority MUST revoke the node's membership together with the
+key, and restore membership only after the node has a new key. Unknown work outcomes remain uncertain; changing keys
 does not authorize a new action attempt. Loss of the old key requires a fresh
 trusted setup procedure, not a directory update.
 
@@ -89,6 +105,42 @@ Attestation expiry is at most five minutes. A verifier must not attest a broader
 intent than was authenticated. A client must display the office, resource,
 operation, material parameters and digest-bound content before an action proof.
 If any parameter changes, obtain another attestation for a new request ID.
+
+## Proof for continuing and unattended work
+
+Every marked request needs its own attestation, because the intent names the
+message ID. That rule does not require a person for every request. Only the
+operations that the previous section lists need `action` proof. Every other
+marked request needs `session` proof, and a node gets `session` proof without a
+new human step:
+
+1. The node sends `principal.challenge.requested.v1` with level `session` and
+   the intent of the request that it will send.
+2. The verifier authenticates the node by its pinned key. It then accepts one
+   of two bases. For a person's client, the basis is that person's current
+   login session at the verifier. For an enrolled service node, such as a
+   worker, the basis is a current delegation grant that names the original
+   principal, this node, the operation type and every resource in the intent.
+   The verifier reads that grant at the authority. It does not trust a grant
+   that the node only asserts.
+3. When a basis holds, the verifier answers with
+   `principal.attestation.issued.v1` and sends no
+   `principal.challenge.issued.v1`. A client MUST accept an attestation that
+   has no earlier challenge message. When no basis holds, the verifier refuses
+   with `proof_required`.
+
+The attestation names the original principal. Its expiry is no later than the
+session or the grant that is its basis. A `session` attestation that rests on a
+delegation never satisfies an `action` requirement.
+
+This is how long work continues. A requester that offers gated work first gets
+`action` proof for one `authority.grant.requested.v1`. That child grant names
+the worker node, the lease and effect operations, the one resource, and an
+expiry no later than the job deadline. During the job, the worker gets a
+`session` attestation for each lease, effect, status and stream request on that
+basis. No person acts again until the grant expires or is revoked. A lease
+renewal, a replay page, a snapshot page, a subscription renewal and a retry of
+`thread.message.requested.v1` after `version_conflict` all use `session` proof.
 
 ## Grants and authorization
 

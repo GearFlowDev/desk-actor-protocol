@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:desk-actors:1:core-draft",
-  "$comment": "Editorial candidate. Decode payload and separately validate it against #/$defs/message; contentSchema is not automatic validation in all validators. Apply the prose semantic rules as well.",
+  "$comment": "Editorial candidate. Decode payload and separately validate it against #/$defs/message; contentSchema is not automatic validation in all validators. Apply the prose semantic rules as well. This schema cannot express these rules: the 65,536-byte body and 32,768-byte payload limits (maxLength counts characters and is only an outer bound), real calendar dates, the nesting depth limit, and correlation_id equal to id on a request.",
   "type": "object",
   "additionalProperties": false,
   "required": ["payload", "signature"],
@@ -21,7 +21,7 @@
     "identity": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[!-~]+$"},
     "stamp": {
       "type": "string",
-      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"
     },
     "message": {
       "type": "object",
@@ -56,6 +56,8 @@
           "then": {
             "properties": {
               "type": {"const": "delivery.receipt.v1"},
+              "priority": {"const": "normal"},
+              "expires_at": {"type": "null"},
               "correlation_id": {"type": "null"},
               "causation_id": {"$ref": "#/$defs/id"},
               "body": {"$ref": "#/$defs/receipt"}
@@ -96,7 +98,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["code", "details"],
-      "properties": {"code": {"const": "unsupported_type"}, "details": {"type": "object", "maxProperties": 0}}
+      "properties": {"code": {"enum": ["unsupported_type", "processing_failed"]}, "details": {"type": "object", "maxProperties": 0}}
     },
     "receipt": {
       "type": "object",
@@ -118,7 +120,7 @@
           "if": {"properties": {"status": {"const": "rejected"}}},
           "then": {
             "properties": {
-              "code": {"enum": ["invalid_envelope", "unauthenticated", "wrong_recipient", "unsupported_protocol", "invalid_schema", "forbidden", "expired", "clock_skew", "id_conflict"]},
+              "code": {"enum": ["invalid_schema", "forbidden", "expired", "clock_skew", "id_conflict", "key_retired", "expiry_required"]},
               "retry_after_ms": {"type": "null"}
             }
           }

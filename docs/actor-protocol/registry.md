@@ -1,6 +1,6 @@
 # Message registry
 
-Append `.v1` to every message name. Each request line gives its normal reply after `>`. A leading `!` requires the Context wrapper. `+` denotes an additional reply and `@` an event. All other bodies are direct objects. Every field is required. Bare fields use id. `?` permits null and `*` means a list of zero to 64 entries. Vertical bars separate literal alternatives. See profiles.schema.json for exact primitive constraints.
+Append `.v1` to every message name. Each request line gives its normal reply after `>`. A leading `!` requires the Context wrapper. `+` denotes an additional reply and `@` an event. All other bodies are direct objects. Every field is required. Bare fields use id. `?` permits null and `*` means a list of zero to 64 entries. Vertical bars separate literal alternatives. Every list of id values holds unique values. See profiles.schema.json for exact primitive constraints.
 
 | Additional reply | Permitted request |
 | --- | --- |
@@ -10,13 +10,13 @@ Append `.v1` to every message name. Each request line gives its normal reply aft
 | work.finished | work.requested after the worker commits acceptance |
 | operation.refused | Any profile request before commitment, including a failed proof after a challenge |
 
-The four core types are protocol.hello.v1, protocol.hello.completed.v1, delivery.receipt.v1 and request.refused.v1. Their schemas are in core.schema.json. Registry headings group exchanges by profile. They do not change the actor type.
+The four core types are protocol.hello.v1, protocol.hello.completed.v1, delivery.receipt.v1 and request.refused.v1. Their schemas are in core.schema.json. request.refused.v1 has the codes unsupported_type and processing_failed only. `AAA` means three uppercase letters. Item choices hold 2 to 64 unique values. Registry headings group exchanges by profile. They do not change the actor type.
 
 ~~~text
 Context office_id principal_id grant_ids:*id attestation_id
 Peer node_id key_id public_key:b32 inbox:url revision:n profiles:*id capabilities:*id valid_until:t
 Grant grant_id office_id issuer principal_id nodes:*id operations:*id resources:*id audiences:*id purpose valid_from:t expires_at:t cost:Money depth:n parent:?id revision:n
-Money minor:n currency
+Money minor:n currency:AAA
 Version id revision:n
 Room room_id title:text revision:n audience
 Thread thread_id room_id title:text revision:n stream_id
@@ -71,7 +71,7 @@ authority.delivery.requested subscription_id decision_id recipient stream_id dig
 !artifact.put.requested artifact_id offset:n bytes:data >artifact.put.completed next_offset:n ready:b
 !artifact.fetch.requested artifact_id offset:n >artifact.fetch.completed artifact:Artifact offset:n bytes:data more:b
 #worker
-!work.requested job_id work_key scope:?id brief:text brief_sha256:h needs:*id isolation deadline:t cost:Money criteria:text audience gate:?id >work.accepted job_id attempt_id deadline:t cancellation:b preemption:b lease:?Lease
+!work.requested job_id work_key scope:?id brief:text brief_sha256:h needs:*id isolation:pure|isolated deadline:t cost:Money criteria:text audience gate:?id >work.accepted job_id attempt_id deadline:t cancellation:b preemption:b lease:?Lease
 +work.deferred retry_at:t
 +work.refused reason:busy|unsupported|deadline|policy|duplicate_job
 @work.progressed job_id attempt_id step:p text:text

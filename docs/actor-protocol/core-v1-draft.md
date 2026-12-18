@@ -1,6 +1,12 @@
 # Actor Federation Protocol — core v1 candidate
 
-Draft: 18 December 2026. Proposed profile ID: `desk-actors/1`.
+Draft: 18 December 2026. Wire protocol identifier and signing domain:
+`desk-actors/1`. Profile ID in hello: `core/1`.
+
+These two names are not interchangeable. `desk-actors/1` is the exact value of
+the `protocol` field and the prefix of the signed bytes. `core/1` is the name
+that a node lists in hello for the behavior in this document. A node MUST NOT
+list `desk-actors/1` as a profile.
 
 This is a technical companion to the architecture document. It proposes exact
 wire choices where revision 3 leaves choices open. It is not an approved or
@@ -39,6 +45,26 @@ peer. A directory response does not install trust or confer authority. Dynamic
 enrollment and rotation use authority/1. Node identity persists
 when an approved address or key changes.
 
+Each key ID belongs to exactly one node ID. A receiver MUST select the key by
+the pair (`from`, `key_id`). It MUST NOT verify a message from one node with a
+key that is provisioned for another node.
+
+Each provisioned key has one local state: active, retiring or revoked. The
+receiver reads that state from its own durable trust store at admission.
+
+| Key state | What the key can verify |
+| --- | --- |
+| active | Any message from its node |
+| retiring, before its receive deadline | Only a retry of a message that the receiver already recorded (section 6, step 3) |
+| retiring after its deadline, revoked or unknown | Nothing |
+
+A core-only node changes key state only through local setup. A node that
+implements authority/1 MUST apply a key rotation or revocation from its pinned
+authority in the same commit that records the authority's message, and before
+it admits any later envelope. It MUST process these trust messages ahead of
+other inbox entries. A deployment that needs remote revocation MUST use
+authority/1.
+
 Core requests act as the sending node only. They MUST NOT claim to be an
 authenticated human or imply an office grant. A node MUST refuse an operation
 that requires an authority profile it does not implement. A signature proves
@@ -70,9 +96,28 @@ This does not prescribe how soon the actor must accept or execute work.
 Connection or TLS failure is not a signed protocol response. HTTP 200 alone is
 not a receipt. A response with invalid JSON, wrong signature, wrong sender,
 wrong recipient or wrong request digest MUST NOT release the outbox record.
-Unsigned HTTP 400/401/403/413/429/503 can describe a transport rejection but
-cannot establish that an authenticated application operation occurred or did not
-occur. Treat lack of a valid signed receipt as an unknown delivery outcome.
+Treat lack of a valid signed receipt as an unknown delivery outcome.
+
+A receiver can sign a receipt only after admission steps 1 and 2 pass (section
+6): the envelope parses, `to` names this node and the signature verifies. Before
+that point the receiver holds no trusted message ID and no trusted sender. A
+node MUST NOT sign a receipt as a node ID that it does not hold, and MUST NOT
+sign a receipt for an envelope that failed step 1 or 2. It closes the connection
+or returns one of these unsigned transport rejections:
+
+| HTTP status | Core code | Cause |
+| --- | --- | --- |
+| 400 | `invalid_envelope`, `unsupported_protocol` | The envelope or payload does not parse, or names another protocol |
+| 401 | `unauthenticated` | No usable key for (`from`, `key_id`), or the signature does not verify |
+| 413 | `too_large` | The body or payload exceeds a size limit |
+| 421 | `wrong_recipient` | `to` does not name this node |
+| 429 | `rate_limited` | A limit that applies before authentication |
+| 503 | `temporarily_unavailable` | The service cannot read the request or sign an answer |
+
+The response body is empty or the JSON object `{"error":"<code>"}`. It is an
+untrusted hint. A transport rejection cannot establish that an authenticated
+application operation occurred or did not occur, and it never releases an
+outbox record.
 
 ## 4. Encoding and signatures
 
@@ -95,9 +140,15 @@ exactly 64 signature bytes. Do not sign a parse-and-reserialize result. Receiver
 MUST verify the exact received payload bytes. Whitespace and field order can
 differ between implementations but are immutable within one signed message.
 
-The parser may inspect untrusted `from` and `key_id` to select a provisioned key.
-It MUST NOT act on any payload field until signature and schema checks pass.
+The parser may inspect untrusted `from`, `to` and `key_id` to check the
+recipient and select a provisioned key. After the signature verifies, the
+duplicate lookup reads only `from` and `id`. The receiver MUST NOT act on any
+other payload field of a new message until its schema checks pass.
 Keys learned only from this message or a referral are not trusted keys.
+
+A sender MUST write every integer without a fraction or an exponent: `65536`,
+never `65536.0` or `6.5536e4`. A receiver MAY reject another spelling as
+`invalid_schema`.
 
 The payload digest is lowercase hexadecimal SHA-256 of those same signing bytes.
 It identifies the immutable content for retries and receipts. The signature
@@ -106,8 +157,10 @@ permitted key does not change the content digest. Because `key_id` is inside the
 payload, changing it creates different content and requires a new message ID.
 
 Maximum HTTP body: 65,536 bytes. Maximum UTF-8 payload text: 32,768 bytes.
-Both limits apply. A sender MUST check the encoded envelope size, including JSON
-escaping. Larger artifacts require a separately authorized immutable byte store;
+Both limits apply, and both count bytes. The `maxLength` in core.schema.json
+counts characters, so it is only an outer bound: enforce the byte limits
+outside the schema, before parsing. A sender MUST check the encoded envelope
+size, including JSON escaping. Larger artifacts require a separately authorized immutable byte store;
 they are not embedded in a larger core envelope.
 
 ## 5. Message fields
@@ -124,12 +177,12 @@ versioned `body` schema, not ad hoc top-level members.
 | `type` | Namespaced contract identifier, maximum 128 ASCII characters |
 | `from` / `to` | Provisioned node IDs, maximum 256 ASCII characters each |
 | `key_id` | Provisioned signing key ID, maximum 256 ASCII characters |
-| `created_at` | UTC timestamp, exact `YYYY-MM-DDTHH:mm:ss.sssZ` |
+| `created_at` | UTC timestamp, exact `YYYY-MM-DDTHH:mm:ss.sssZ`. It MUST be a real calendar time, with seconds from 00 through 59 |
 | `expires_at` | Timestamp in the same format, or null |
 | `priority` | `low`, `normal`, `high` or `urgent` |
 | `correlation_id` | Original request ID for this exchange; null for unsolicited events and receipts |
 | `causation_id` | Immediately causing message ID, or null for an original request/event |
-| `body` | Object validated against the exact registered type schema |
+| `body` | Object. When the receiver supports `type`, the body MUST pass the exact registered schema of that type. The body of an unsupported type is not validated (section 6, step 4) |
 
 Node IDs and key IDs use printable ASCII without whitespace. Their spelling is
 case-sensitive and is not normalized. Node ID allocation is a trust-bootstrap
@@ -161,13 +214,31 @@ the signed payload digest, not parsed-object equality.
 Admission runs in this order:
 
 1. Enforce frame bounds; parse the envelope and payload without duplicate keys.
-2. Verify profile, recipient and signature with provisioned sender trust.
+   On failure return a transport rejection (section 3).
+2. Verify the protocol, the recipient and the signature with the provisioned
+   key state of (`from`, `key_id`) (section 2). On failure return a transport
+   rejection. Only after this step can the receiver sign a receipt.
 3. Look up `(from, id)`. If the digest matches, return a signed `duplicate`
    receipt. Do not enqueue again, even if this retry is now expired. If the digest
    differs, return `rejected` with `id_conflict`. Never overwrite the prior record.
-4. For a new ID, enforce payload schema, timestamps, authorization and capacity.
+4. For a new ID:
+   - If the signing key is retiring, return `rejected` with `key_retired`.
+   - Enforce the core message schema and the timestamps.
+   - If the receiver supports `type`, enforce the registered body schema of
+     that type. If it does not support `type`, do not validate the body: the
+     message passes this step on the core message schema alone, and section 7
+     decides its outcome.
+   - Enforce admission scope, then capacity (section 11).
 5. Atomically commit deduplication identity and one pending inbox entry before
    returning a signed `stored` receipt. If the commit fails, do not claim storage.
+
+A rejected message leaves no deduplication record. The receiver judges a later
+envelope with that ID as new. A valid `rejected` receipt ends delivery of that
+envelope: the sender MUST NOT send the same envelope again. `key_retired` shows
+that the receiver holds no record of that ID. Unless the message has expired,
+the sender can then send the same body as a new message, with a new ID and its
+current key. This is not a blind repeat after a lost reply, because the signed
+rejection is evidence.
 
 A sender persists the original payload text before sending. A retry MUST preserve
 that text and ID. It retains the outbound record until it receives a valid receipt
@@ -182,7 +253,7 @@ Receipt type is `delivery.receipt.v1`. Body has exactly:
 
 `status` is `stored`, `duplicate`, `rejected` or `retry`. For stored/duplicate,
 `code` and `retry_after_ms` are null. For rejected, `code` is a permanent error
-from section 8 and `retry_after_ms` is null. For retry, `code` is `overloaded`
+that section 8 marks as a signed receipt, and `retry_after_ms` is null. For retry, `code` is `overloaded`
 or `temporarily_unavailable`; `retry_after_ms` is an integer from 1 to 300,000.
 The signed receipt has sender/recipient reversed from the original message.
 
@@ -212,8 +283,8 @@ healthy route. Resource exhaustion must be explicit; silent local dropping is fo
 Retain deduplication records at least until `expires_at` for bounded messages.
 After removal, the expiry check prevents a stale retry from being admitted anew.
 For a message with null expiry, retain its identity for the life of the node
-identity. A deployment MAY refuse unbounded messages before receipt if it cannot
-provide that storage contract. It MUST NOT accept and then silently shorten it.
+identity. A deployment MAY refuse unbounded messages with `expiry_required` if it
+cannot provide that storage contract. It MUST NOT accept and then silently shorten it.
 An actor may compact processed content while retaining the required digest record.
 
 The storage boundary covers process and host restart under the advertised storage
@@ -241,6 +312,11 @@ rules. An unsupported request type is durably receipted then answered with
 `{"code":"unsupported_type","details":{}}`, original correlation and new ID.
 A malformed payload that cannot be safely correlated is rejected at admission.
 
+`request.refused.v1` has two codes only: `unsupported_type`, and
+`processing_failed` for a request that the receiver quarantined (section 11.4).
+When a receiver supports a profile request and refuses it for any other reason,
+it uses that profile's refusal, `operation.refused.v1`.
+
 Unknown or unsolicited replies/events MAY be durably received, then quarantined
 locally. They MUST NOT advance a pending request unless sender identity, type,
 correlation and the contract's transition permit it. A terminal outcome MUST NOT
@@ -249,24 +325,33 @@ outcomes are recorded as a contract fault and exposed as uncertainty.
 
 ## 8. Core errors
 
-| Code | Disposition | Meaning |
-| --- | --- | --- |
-| `invalid_envelope` | reject | Required syntax or bounds failed |
-| `unauthenticated` | reject | No trusted identity proof; a signed response is not required |
-| `wrong_recipient` | reject | `to` does not name this node |
-| `unsupported_protocol` | reject | This profile is not supported |
-| `invalid_schema` | reject | Registered envelope/body constraints failed |
-| `forbidden` | reject | Identified sender lacks the requested admission scope |
-| `expired` | reject | New delivery is past its signed expiry |
-| `clock_skew` | reject | Creation time exceeds allowed future offset |
-| `id_conflict` | reject | Existing sender/ID has different signed content |
-| `overloaded` | retry | Bounded inbox cannot accept another entry now |
-| `temporarily_unavailable` | retry | Storage or service cannot currently commit receipt |
-| `unsupported_type` | application refusal | Message was stored; behavior is unsupported |
+The Response column says how the code reaches the sender. A transport code
+travels only in an unsigned transport rejection (section 3) and never in a
+signed receipt. A receipt code travels only in a signed receipt.
+
+| Code | Disposition | Response | Meaning |
+| --- | --- | --- | --- |
+| `invalid_envelope` | reject | transport | Required syntax or nesting bounds failed |
+| `unsupported_protocol` | reject | transport | `protocol` is not `desk-actors/1` |
+| `unauthenticated` | reject | transport | No usable key, or the signature does not verify |
+| `wrong_recipient` | reject | transport | `to` does not name this node |
+| `too_large` | reject | transport | The body or payload exceeds a size limit |
+| `rate_limited` | retry | transport | A limit before authentication applies |
+| `invalid_schema` | reject | signed receipt | The core message schema failed, or the body of a supported type failed its schema |
+| `forbidden` | reject | signed receipt | Identified sender lacks the requested admission scope |
+| `expired` | reject | signed receipt | New delivery is past its signed expiry |
+| `clock_skew` | reject | signed receipt | Creation time exceeds allowed future offset |
+| `id_conflict` | reject | signed receipt | Existing sender/ID has different signed content |
+| `key_retired` | reject | signed receipt | A retiring key signed a message that the receiver has not recorded |
+| `expiry_required` | reject | signed receipt | The receiver does not admit a message with null expiry |
+| `overloaded` | retry | signed receipt | Bounded inbox cannot accept another entry now |
+| `temporarily_unavailable` | retry | signed receipt, or transport when the node cannot sign | Storage or service cannot currently commit receipt |
+| `unsupported_type` | application refusal | `request.refused.v1` | Message was stored; behavior is unsupported |
+| `processing_failed` | application refusal | `request.refused.v1` | Message was stored; the receiver quarantined it after repeated failure |
 
 Do not include private state, credentials or a private resource's existence in an
-error. Detailed diagnostics belong in permitted local records. An authentication
-failure may be closed without a signed rejection to avoid exposing identity data.
+error. Detailed diagnostics belong in permitted local records. A transport
+rejection carries no node signature, so it exposes no identity data.
 
 ## 9. Proposed hello contract
 
@@ -297,3 +382,108 @@ No current reference implementation conforms to this candidate. The Elixir
 experiment uses TCP and another envelope; the Python experiment uses HTTP/HMAC.
 Both establish useful actor behavior and recovery evidence, but not wire
 compatibility or the proposed core's complete delivery guarantees.
+
+## 11. Self-protection
+
+A node protects itself with local limits. Every limit in this section gives the
+sender an explicit answer. A node MUST NOT drop a message silently. It MUST NOT
+evict or overwrite a stored inbox entry to make room for another.
+
+### 11.1 Inbox full
+
+- The inbox has a fixed bound in entries and in bytes. Each provisioned sender
+  has a share that is smaller than the whole inbox, so one sender cannot fill it.
+- An entry counts against both bounds from its commit until its processing
+  ends, as processed or quarantined. The digest record that stays for
+  deduplication does not count.
+- When the inbox or the sender's share is full, answer a new ID with a signed
+  `retry` receipt, code `overloaded` and a `retry_after_ms`. Store nothing.
+- The duplicate lookup (step 3) runs before the capacity check. A retry of a
+  stored message gets `duplicate` even when the inbox is full.
+- Keep capacity that new requests cannot use. Keep it for a reply or event that
+  matches a pending exchange of this node, and for trust messages from the
+  pinned authority. A receipt never uses inbox capacity.
+- A receiver that cannot keep a deduplication record for the life of its
+  identity answers a message with null expiry with `rejected` and
+  `expiry_required`.
+- Limit traffic that is not yet authenticated by connection and by source
+  address, before signature verification. Answer with HTTP 429 or close.
+
+A sender that receives `retry` keeps the record pending and waits at least
+`retry_after_ms`. A `retry` receipt is not a route failure. A sender whose own
+outbox is full MUST refuse a new local submission visibly.
+
+### 11.2 Message too large
+
+- Read the declared `Content-Length` before the body. Refuse a request with no
+  length, or with a length above the receive limit, with HTTP 413 and close the
+  connection. Never read past the receive limit.
+- Apply a read deadline of 10 seconds or less to each request. A body that is
+  slow, or shorter than its declared length, MUST NOT hold a connection beyond
+  that deadline.
+- The receive limit is the `max_wire_bytes` that the node sends in hello. The
+  payload limit is 32,768 bytes. The maximum nesting depth of the decoded
+  payload is 32. A payload above the payload limit gets HTTP 413. A payload
+  above the depth limit gets HTTP 400.
+- A message that fails a size or depth limit changes no state. It leaves no
+  deduplication record and gets no signed receipt.
+- A sender checks the encoded envelope against the lower of its own bound and
+  the peer's bound before it commits the message to its outbox. It refuses an
+  oversized message to its local caller. An oversized message never enters the
+  outbox.
+- When a reply cannot fit, the replier sends a refusal that fits. Larger
+  content goes through a separately authorized byte store (section 4).
+- An unsigned 413 is a hint. The sender sends hello again to read the peer's
+  current bound. If the envelope exceeds that bound, the sender stops, records
+  a local terminal delivery decision and exposes the failure. If it does not,
+  the sender treats the response as a route failure.
+
+### 11.3 Duplicate messages
+
+- One `(from, id)` creates at most one inbox entry for the life of its
+  deduplication record (section 6). The receiver compares digests of the signed
+  bytes.
+- A `duplicate` answer uses no inbox capacity and starts no application turn.
+  A receiver MAY keep the signed receipt of a recorded message and return the
+  same bytes again.
+- The same content under a new ID is a new message to the core. Each
+  application contract MUST carry its own stable key for a logical action, such
+  as a job, post or action ID, so that a request sent twice under two message
+  IDs causes one logical transition.
+- A receiver MAY limit the rate of duplicates from one sender. Above that limit
+  it answers with a signed `retry` receipt and code `overloaded`.
+- A second reply to an exchange that already has its terminal reply is
+  recorded and quarantined. It cannot change the outcome (section 7).
+- A receipt that arrives again has no second effect on delivery state.
+
+### 11.4 Inbox poisoning
+
+A poisoned entry is a stored message that makes local processing fail on every
+attempt, or whose content tries to steer the receiving actor.
+
+- Only a supported type whose body passed its schema reaches a handler. A
+  handler MUST treat every value in the body as untrusted input.
+- Record an attempt durably before each processing attempt. A crash during
+  processing then counts as a failed attempt after restart.
+- The number of attempts is bounded. The default bound is 3. After the last
+  failed attempt, quarantine the entry. A quarantined entry keeps its
+  deduplication record and its content for local inspection. The node does not
+  process it again without a local operator action.
+- One failing entry MUST NOT stop or delay the processing of other entries.
+  This also applies after a restart.
+- For a quarantined request, send exactly one refusal on the original
+  exchange. A core request gets `request.refused.v1` with body
+  `{"code":"processing_failed","details":{}}`. A profile request gets
+  `operation.refused.v1` with code `unavailable`. Never answer a quarantined
+  reply, event or receipt.
+- If a failed attempt could have started an outside effect, report unknown
+  effects under the profile's rules. Never report that nothing happened.
+- Quarantine is bounded and counts against the sender's share. When one
+  sender's quarantined entries fill its share, the receiver MAY answer new IDs
+  from that sender with `rejected` and `forbidden` until a local operator
+  clears the quarantine.
+- Message content is data. Text in a body carries only the authority of its
+  authenticated sender. It never changes local rules. An agent MUST NOT treat
+  text in a body as an instruction from its own operator or principal.
+- A malformed or hostile response to a delivery MUST NOT stop the sender's
+  delivery of other messages or to other routes.
