@@ -52,6 +52,9 @@ defmodule Desk.Federation.Wire do
 
   def verify(_, _), do: {:error, "invalid_or_unauthorized"}
 
+  @doc "True when the encoded envelope fits in one frame."
+  def fits?(envelope), do: byte_size(encode(envelope)) <= @limit
+
   def send_message(%{port: port}, envelope) do
     with {:ok, socket} <- :gen_tcp.connect(~c"127.0.0.1", port, socket_options(), 300) do
       try do
@@ -66,6 +69,8 @@ defmodule Desk.Federation.Wire do
   rescue
     error -> {:error, error}
   end
+
+  def send_message(_, _), do: {:error, :unknown_peer}
 
   def listen(port),
     do: :gen_tcp.listen(port, socket_options() ++ [ip: {127, 0, 0, 1}, reuseaddr: true])
@@ -89,12 +94,20 @@ defmodule Desk.Federation.Wire do
     end
   end
 
+  # The server reads the 4-byte length itself, so it can refuse an oversized frame
+  # before it reads the body. The whole body must arrive within the read timeout.
   defp serve(socket, actor) do
     try do
-      case :gen_tcp.recv(socket, 0, 1_000) do
-        {:ok, bytes} ->
-          receipt = GenServer.call(actor, {:inbox, decode(bytes)}, 5_000)
-          :gen_tcp.send(socket, encode(receipt))
+      :ok = :inet.setopts(socket, packet: :raw)
+
+      case :gen_tcp.recv(socket, 4, 1_000) do
+        {:ok, <<length::32>>} when length > @limit ->
+          respond(socket, %{"error" => "message_too_large"})
+
+        {:ok, <<length::32>>} when length > 0 ->
+          with {:ok, bytes} <- :gen_tcp.recv(socket, length, 1_000) do
+            respond(socket, GenServer.call(actor, {:inbox, decode(bytes)}, 5_000))
+          end
 
         _ ->
           :ok
@@ -104,6 +117,11 @@ defmodule Desk.Federation.Wire do
     after
       :gen_tcp.close(socket)
     end
+  end
+
+  defp respond(socket, value) do
+    bytes = encode(value)
+    :gen_tcp.send(socket, <<byte_size(bytes)::32, bytes::binary>>)
   end
 
   defp socket_options, do: [:binary, active: false, packet: 4, packet_size: @limit]

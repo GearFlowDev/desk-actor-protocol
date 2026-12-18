@@ -39,7 +39,7 @@ Supported task operations are `sum`, `sha256` and the test-only `hold`.
 `conversation.requested.v1` and `conversation.completed.v1` exercise a direct peer
 exchange. `task.cancel.requested.v1` asks the initiating node to request cancellation
 from its peer. Both stages check the requesting owner. The target decides whether
-to cancel. Priority is only message intent; it cannot bypass ownership or capacity.
+to cancel. Only the owner can cancel, and a busy worker refuses a second task.
 The example worker allows cancellation before its bounded computation starts.
 
 Accepted delayed work stores a local execution deadline. It wakes on a timer rather
@@ -50,7 +50,7 @@ inside the actor; this does not prove responsiveness during long CPU work.
 
 ## Delivery and state
 
-The inbox records the immutable message ID and digest before returning its receipt.
+The inbox records the sender, message ID and digest before returning its receipt.
 Retries with the same content get a duplicate receipt. Reuse with different content
 is refused. Processing commits the private state change, removal from the pending
 inbox and new outbox messages in one atomic snapshot. Outbound delivery retains the
@@ -76,12 +76,62 @@ The real-process tests cover:
 - Inbox discovery and refusal of execution by a client-only node.
 - Two initiating desks competing for the worker's one slot.
 - Failure and cancellation, followed by successful new work on the freed slot.
-- Cancellation ownership despite an urgent priority hint.
+- Cancellation by a peer that does not own the work is refused.
 - A worker process killed after acceptance, then one logical completion after restart.
 - A requester offline when its result is published; the worker then restarts with the
   undelivered result before the requester returns.
 - Durable duplicate receipts and conflicting reuse of an ID after restart.
 - Invalid signatures, malformed task input and refusal of a remote-state request.
+- Self-protection: a full inbox and a per-sender share, an oversized and a stalled
+  frame, an oversized reply, the same ID from two senders, a permanent and a
+  transient delivery error, malformed delivery responses, a stored message whose
+  handler raises, and a task whose computation raises.
+
+Some tests restart a node with changed local config through the harness. The
+`consume: false` flag is test-only: it stops the consumer so the inbox stays full.
+One test writes a malformed entry into a stopped node's snapshot, as fault injection.
+
+## Self-protection
+
+- **Inbox full.** The inbox holds at most `inbox_limit` unprocessed messages
+  (default 1000), and at most `sender_limit` from one sender (default 250). Over
+  either limit the node answers `inbox_full` and stores nothing. It never drops or
+  evicts a stored message. A retry of a message that is already stored still gets
+  its receipt. A processed message leaves the queue; only its digest stays.
+- **Message too large.** The server reads the 4-byte frame length itself. Above
+  64 KiB it answers `message_too_large` before it reads the body. The body must
+  arrive within 1 s, or the connection closes with no state change. The sender
+  checks each envelope's size before it queues it. An oversized reply becomes a
+  small `request.refused.v1` with reason `message_too_large`; an oversized forwarded
+  task becomes `task.refused.v1`. An oversized message never enters the outbox.
+- **Duplicates.** The dedupe key is {sender, ID}, with a SHA-256 digest of the signed
+  payload. The same content again gets a duplicate receipt and is processed once,
+  also after a restart. Different content gets `id_conflict`, and the stored record
+  is not changed. Two senders can use the same ID.
+- **Delivery errors.** `id_conflict`, `invalid_or_unauthorized` and
+  `message_too_large` are permanent: the sender stops retrying, removes the message
+  from the outbox and keeps a record of the last 50 rejections in the published
+  projection. Other errors, connection failures and malformed responses are retried
+  with capped exponential backoff and jitter (`retry_base_ms`, default 250;
+  `retry_cap_ms`, default 30000; the tests use 20 and 300). Each message is
+  delivered by its own process, so a dead peer delays only its own messages.
+- **Inbox poisoning.** The actor saves the attempt count before it processes an
+  entry. If the handler raises, the state change is discarded. After 3 failed
+  attempts the entry moves to a quarantine map, which survives restart and no
+  longer blocks the queue. A quarantined request gets one `request.refused.v1` with
+  reason `processing_failed`. A quarantined reply, event or refusal gets no answer.
+  A task whose computation raises fails with `processing_failed`; its attempts are
+  also saved first, so a task that kills the node is given up after 3 tries.
+- **Receipts.** An outbox entry is released only by a JSON object whose `receipt`
+  is exactly that message ID, read from the connection to the configured peer port.
+  Receipts and errors are not signed, so anything that can answer on that port can
+  forge a receipt or a permanent error.
+
+Still not covered: a limit on open connections (each gets a process), a limit on
+the outbox or on quarantined entries, retention of dedupe digests, and a way to
+retry or inspect quarantined entries. Retry backoff is kept in memory and restarts
+from the base delay after a restart. The snapshot format changed with these fields;
+an older snapshot file is not migrated.
 
 ## Wire profile and remaining gaps
 
@@ -104,9 +154,10 @@ The following are still open, not covered by a passing cluster run:
    can reorder messages; task completion cannot regress to acceptance once terminal.
 4. Leases, fencing, safe preemption of running tools and idempotent external effects.
    Pure computations can repeat after a crash; there is no exactly-once effect claim.
-5. Bounded retention, sender queues, connection limits, retry backoff, permanent-error
-   handling and dead letters. Inbox and frame bounds exist; other storage is unbounded.
-   Projection replies also need pagination to remain within the frame limit.
+5. Bounded retention, sender queues, connection limits and dead letters. Inbox and
+   frame bounds, backoff and permanent-error handling exist (see Self-protection);
+   other storage is unbounded. A projection larger than one frame is refused, not
+   paginated.
 6. TLS, authenticated receipts, key rotation, full envelope schemas, and version negotiation.
 7. OS and credential isolation. Separate BEAM processes prove the message API boundary;
    same-user processes can still reach each other's files. No artifact or privacy

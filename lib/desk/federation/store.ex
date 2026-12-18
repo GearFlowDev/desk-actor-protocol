@@ -1,13 +1,29 @@
 defmodule Desk.Federation.Store do
   @moduledoc "Private, atomic snapshots for the small reference cluster."
 
+  # inbox: {from, id} => digest of every message ever stored, for deduplication.
+  # queue: unprocessed entries, %{message: map, attempts: count}, in arrival order.
+  # quarantine: {from, id} => message that failed processing too often.
+  # rejected: recent outbox messages that got a permanent delivery error.
+  @empty %{
+    inbox: %{},
+    queue: [],
+    quarantine: %{},
+    outbox: %{},
+    rejected: [],
+    events: [],
+    tasks: %{},
+    pending: %{},
+    active: nil
+  }
+
   def load(path) do
     case File.read(path) do
       {:ok, bytes} ->
-        :erlang.binary_to_term(bytes, [:safe])
+        Map.merge(@empty, :erlang.binary_to_term(bytes, [:safe]))
 
       {:error, :enoent} ->
-        %{inbox: %{}, queue: [], outbox: %{}, events: [], tasks: %{}, pending: %{}, active: nil}
+        @empty
 
       {:error, reason} ->
         raise File.Error, reason: reason, action: "read", path: path
