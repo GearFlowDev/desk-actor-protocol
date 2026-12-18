@@ -1,6 +1,6 @@
 # Message registry
 
-Append `.v1` to every message name. Each request line gives its normal reply after `>`. A leading `!` requires the Context wrapper. `+` denotes an additional reply and `@` an event. All other bodies are direct objects. Every field is required. Bare fields use id. `?` permits null and `*` means a list of zero to 64 entries. Vertical bars separate literal alternatives. See profiles.schema.json for exact primitive constraints.
+Append `.v1` to every message name. Each request line gives its normal reply after `>`. A leading `!` requires the Context wrapper. `+` denotes an additional reply and `@` an event. All other bodies are direct objects. Every field is required. Bare fields use id. `?` permits null and `*` means a list of zero to 64 entries. Vertical bars separate literal alternatives. Every list of id values holds unique values. See profiles.schema.json for exact primitive constraints.
 
 | Additional reply | Permitted request |
 | --- | --- |
@@ -10,13 +10,13 @@ Append `.v1` to every message name. Each request line gives its normal reply aft
 | work.finished | work.requested after the worker commits acceptance |
 | operation.refused | Any profile request before commitment, including a failed proof after a challenge |
 
-The four core types are protocol.hello.v1, protocol.hello.completed.v1, delivery.receipt.v1 and request.refused.v1. Their schemas are in core.schema.json. Registry headings group exchanges by profile. They do not change the actor type.
+The four core types are protocol.hello.v1, protocol.hello.completed.v1, delivery.receipt.v1 and request.refused.v1. Their schemas are in core.schema.json. request.refused.v1 has the codes unsupported_type and processing_failed only. `AAA` means three uppercase letters. Item choices hold 2 to 64 unique values. Registry headings group exchanges by profile. They do not change the actor type.
 
 ~~~text
 Context office_id principal_id grant_ids:*id attestation_id
 Peer node_id key_id public_key:b32 inbox:url revision:n profiles:*id capabilities:*id valid_until:t
 Grant grant_id office_id issuer principal_id nodes:*id operations:*id resources:*id audiences:*id purpose valid_from:t expires_at:t cost:Money depth:n parent:?id revision:n
-Money minor:n currency
+Money minor:n currency:AAA
 Version id revision:n
 Room room_id title:text revision:n audience
 Thread thread_id room_id title:text revision:n stream_id
@@ -33,14 +33,16 @@ Membership room_id principal_id role:reader|writer|owner|removed revision:n
 identity.enrollment.requested node_id key_id public_key:b32 inbox:url profiles:*id principal_id invitation >identity.challenge.issued enrollment_id challenge:b32 expires_at:t
 identity.challenge.answered enrollment_id challenge:b32 >identity.enrollment.completed peer:Peer office_id principal_id
 identity.rotation.requested node_id old_key_id key_id public_key:b32 revision:n proof:b64 >identity.rotation.completed peer:Peer old_key_id effective_at:t receive_until:t
+@identity.rotated peer:Peer old_key_id effective_at:t receive_until:t
 identity.address.requested node_id inbox:url revision:n >identity.address.completed peer:Peer
 identity.probe.requested nonce:b32 >identity.probe.completed nonce:b32
 identity.resolve.requested node_id >identity.resolve.completed peer:Peer
-principal.challenge.requested principal_id client_node office_id intent_digest:h level:session|action intent:obj >principal.challenge.issued challenge_id nonce:b32 verification_uri:url expires_at:t principal_id intent_digest:h
+principal.challenge.requested principal_id client_node office_id intent_digest:h level:session|action intent:obj grant_ids:*id >principal.challenge.issued challenge_id nonce:b32 verification_uri:url expires_at:t principal_id intent_digest:h
 +principal.attestation.issued attestation_id issuer principal_id office_id client_node intent_digest:h level:session|action issued_at:t expires_at:t session_revision:n
 principal.verify.requested attestation_id client_node principal_id office_id intent_digest:h >principal.verify.completed valid:b level:session|action expires_at:t
 !authority.grant.requested grant:Grant >authority.grant.issued grant:Grant
-authority.check.requested sender request_id context:Context intent_digest:h operation resources:*id audience cost:Money >authority.check.completed allowed:b decision_id intent_digest:h grants:*Version expires_at:t code:?id
+authority.grant.resolve.requested grant_id >authority.grant.resolve.completed grant:Grant
+authority.check.requested sender request_id context:Context intent_digest:h operation resources:*id audience cost:Money >authority.check.completed allowed:b decision_id intent_digest:h grants:*Version expires_at:t grants_expire_at:?t code:?id
 authority.use.requested decision_id intent_digest:h action_id >authority.use.completed action_id receiver resources:*id intent_digest:h use_id position:p expires_at:t
 !authority.revocation.requested kind:grant|session|key|membership id expected_revision:n reason >authority.revocation.completed id revision:n
 @authority.revoked kind:grant|session|key|membership id revision:n
@@ -71,7 +73,7 @@ authority.delivery.requested subscription_id decision_id recipient stream_id dig
 !artifact.put.requested artifact_id offset:n bytes:data >artifact.put.completed next_offset:n ready:b
 !artifact.fetch.requested artifact_id offset:n >artifact.fetch.completed artifact:Artifact offset:n bytes:data more:b
 #worker
-!work.requested job_id work_key scope:?id brief:text brief_sha256:h needs:*id isolation deadline:t cost:Money criteria:text audience gate:?id >work.accepted job_id attempt_id deadline:t cancellation:b preemption:b lease:?Lease
+!work.requested job_id work_key scope:?id brief:text brief_sha256:h needs:*id isolation:pure|isolated deadline:t cost:Money criteria:text audience gate:?id >work.accepted job_id attempt_id deadline:t cancellation:b preemption:b lease:?Lease
 +work.deferred retry_at:t
 +work.refused reason:busy|unsupported|deadline|policy|duplicate_job
 @work.progressed job_id attempt_id step:p text:text

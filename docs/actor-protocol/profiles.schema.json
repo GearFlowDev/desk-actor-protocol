@@ -7,7 +7,7 @@
     },
     "t": {
       "type": "string",
-      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"
     },
     "text": {
       "type": "string",
@@ -18,7 +18,8 @@
       "pattern": "^[a-f0-9]{64}$"
     },
     "obj": {
-      "type": "object"
+      "type": "object",
+      "maxProperties": 64
     },
     "b": {
       "type": "boolean"
@@ -71,7 +72,8 @@
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true
         },
         "attestation_id": {
           "$ref": "#/$defs/id"
@@ -112,14 +114,16 @@
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true
         },
         "capabilities": {
           "type": "array",
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true
         },
         "valid_until": {
           "$ref": "#/$defs/t"
@@ -164,28 +168,32 @@
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true
         },
         "operations": {
           "type": "array",
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true
         },
         "resources": {
           "type": "array",
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true
         },
         "audiences": {
           "type": "array",
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true
         },
         "purpose": {
           "$ref": "#/$defs/id"
@@ -229,7 +237,8 @@
           "$ref": "#/$defs/n"
         },
         "currency": {
-          "$ref": "#/$defs/id"
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
         }
       }
     },
@@ -330,7 +339,8 @@
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true
         },
         "revision": {
           "$ref": "#/$defs/n"
@@ -363,7 +373,9 @@
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true,
+          "minItems": 2
         },
         "choice": {
           "anyOf": [
@@ -638,7 +650,8 @@
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true
         },
         "effects": {
           "enum": [
@@ -652,9 +665,64 @@
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/obj"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "running",
+                  "failed",
+                  "cancelled"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "uncertain"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "effects": {
+                "const": "unknown"
+              }
+            }
           }
         }
-      }
+      ]
     },
     "Membership": {
       "type": "object",
@@ -715,7 +783,8 @@
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true
         },
         "principal_id": {
           "$ref": "#/$defs/id"
@@ -837,6 +906,30 @@
         }
       }
     },
+    "identity.rotated.v1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "peer",
+        "old_key_id",
+        "effective_at",
+        "receive_until"
+      ],
+      "properties": {
+        "peer": {
+          "$ref": "#/$defs/Peer"
+        },
+        "old_key_id": {
+          "$ref": "#/$defs/id"
+        },
+        "effective_at": {
+          "$ref": "#/$defs/t"
+        },
+        "receive_until": {
+          "$ref": "#/$defs/t"
+        }
+      }
+    },
     "identity.address.requested.v1": {
       "type": "object",
       "additionalProperties": false,
@@ -926,7 +1019,8 @@
         "office_id",
         "intent_digest",
         "level",
-        "intent"
+        "intent",
+        "grant_ids"
       ],
       "properties": {
         "principal_id": {
@@ -949,6 +1043,14 @@
         },
         "intent": {
           "$ref": "#/$defs/obj"
+        },
+        "grant_ids": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
         }
       }
     },
@@ -1123,6 +1225,30 @@
         }
       }
     },
+    "authority.grant.resolve.requested.v1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "grant_id"
+      ],
+      "properties": {
+        "grant_id": {
+          "$ref": "#/$defs/id"
+        }
+      }
+    },
+    "authority.grant.resolve.completed.v1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "grant"
+      ],
+      "properties": {
+        "grant": {
+          "$ref": "#/$defs/Grant"
+        }
+      }
+    },
     "authority.check.requested.v1": {
       "type": "object",
       "additionalProperties": false,
@@ -1157,7 +1283,8 @@
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true
         },
         "audience": {
           "$ref": "#/$defs/id"
@@ -1176,7 +1303,8 @@
         "intent_digest",
         "grants",
         "expires_at",
-        "code"
+        "code",
+        "grants_expire_at"
       ],
       "properties": {
         "allowed": {
@@ -1202,6 +1330,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "grants_expire_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/t"
             },
             {
               "type": "null"
@@ -1254,7 +1392,8 @@
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true
         },
         "intent_digest": {
           "$ref": "#/$defs/h"
@@ -1486,14 +1625,16 @@
               "maxItems": 64,
               "items": {
                 "$ref": "#/$defs/id"
-              }
+              },
+              "uniqueItems": true
             },
             "resources": {
               "type": "array",
               "maxItems": 64,
               "items": {
                 "$ref": "#/$defs/id"
-              }
+              },
+              "uniqueItems": true
             },
             "expires_at": {
               "$ref": "#/$defs/t"
@@ -1579,7 +1720,8 @@
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true
         }
       }
     },
@@ -2149,7 +2291,8 @@
               "maxItems": 64,
               "items": {
                 "$ref": "#/$defs/id"
-              }
+              },
+              "uniqueItems": true
             }
           }
         }
@@ -2265,7 +2408,9 @@
               "maxItems": 64,
               "items": {
                 "$ref": "#/$defs/id"
-              }
+              },
+              "uniqueItems": true,
+              "minItems": 2
             }
           }
         }
@@ -2577,10 +2722,14 @@
               "maxItems": 64,
               "items": {
                 "$ref": "#/$defs/id"
-              }
+              },
+              "uniqueItems": true
             },
             "isolation": {
-              "$ref": "#/$defs/id"
+              "enum": [
+                "pure",
+                "isolated"
+              ]
             },
             "deadline": {
               "$ref": "#/$defs/t"
@@ -2604,7 +2753,51 @@
                 }
               ]
             }
-          }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "isolation": {
+                    "const": "pure"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "gate": {
+                    "type": "null"
+                  },
+                  "scope": {
+                    "type": "null"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "gate": {
+                    "type": "null"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "scope": {
+                    "type": "null"
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "scope": {
+                    "$ref": "#/$defs/id"
+                  }
+                }
+              }
+            }
+          ]
         }
       }
     },
@@ -3044,7 +3237,8 @@
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true
         }
       }
     },
@@ -3083,7 +3277,8 @@
               "maxItems": 64,
               "items": {
                 "$ref": "#/$defs/id"
-              }
+              },
+              "uniqueItems": true
             }
           }
         }
@@ -3113,7 +3308,8 @@
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/id"
-          }
+          },
+          "uniqueItems": true
         }
       }
     },
@@ -3261,6 +3457,25 @@
         },
         "body": {
           "$ref": "#/$defs/identity.rotation.completed.v1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "kind",
+        "type",
+        "body"
+      ],
+      "properties": {
+        "kind": {
+          "const": "event"
+        },
+        "type": {
+          "const": "identity.rotated.v1"
+        },
+        "body": {
+          "$ref": "#/$defs/identity.rotated.v1"
         }
       }
     },
@@ -3508,6 +3723,44 @@
         },
         "body": {
           "$ref": "#/$defs/authority.grant.issued.v1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "kind",
+        "type",
+        "body"
+      ],
+      "properties": {
+        "kind": {
+          "const": "request"
+        },
+        "type": {
+          "const": "authority.grant.resolve.requested.v1"
+        },
+        "body": {
+          "$ref": "#/$defs/authority.grant.resolve.requested.v1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "kind",
+        "type",
+        "body"
+      ],
+      "properties": {
+        "kind": {
+          "const": "reply"
+        },
+        "type": {
+          "const": "authority.grant.resolve.completed.v1"
+        },
+        "body": {
+          "$ref": "#/$defs/authority.grant.resolve.completed.v1"
         }
       }
     },

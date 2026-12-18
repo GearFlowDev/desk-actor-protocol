@@ -32,10 +32,29 @@ Node key rotation uses `identity.rotation.requested.v1`, signed with the current
 key, carrying the replacement public key and a proof signed by that replacement
 key over the same rotation intent. The authority approves or refuses it. A signed
 `identity.rotation.completed.v1` names the old and new key IDs, node ID, effective
-time and old-key receive deadline. The old key may verify already signed retries
-until that deadline; it may not authorize new application actions after rotation.
-If a key is compromised, the authority revokes it immediately and retries signed
-only with that key cease. Unknown work outcomes remain uncertain; changing keys
+time and old-key receive deadline. From the effective time the old key is
+retiring (core section 2). Until the deadline a receiver admits an old-key
+envelope only as a duplicate of a message that it already recorded. A receiver
+cannot trust `created_at` to tell an old retry from a new message, so it answers
+every other old-key envelope with `key_retired`. The sender then signs that body
+as a new message with the new key, and gets a new attestation when the request
+carries one. If a key is compromised, the authority
+revokes it immediately. A revoked key verifies nothing, and retries signed only
+with that key cease.
+
+`identity.rotation.completed.v1` is the reply to the rotating node only. The
+authority tells every other enrolled node that holds the old key with the
+event `identity.rotated.v1`, which has the same body. It tells them of a
+revocation with `authority.revoked.v1`. A node accepts both events only from
+its pinned authority. It applies each one to its trust store in the same
+commit that records the message, before it admits any later envelope (core
+section 2). The authority retries each event until it has a valid receipt. A node that the authority cannot reach keeps its old trust store.
+That node can still give a `stored` receipt to an old-key message. The online
+check limits the damage only in part: a revoked grant, session or membership
+fails every later check and use at the authority, but a check does not name the
+signing key, so a key revocation alone does not fail it. When a key is
+compromised, the authority MUST revoke the node's membership together with the
+key, and restore membership only after the node has a new key. Unknown work outcomes remain uncertain; changing keys
 does not authorize a new action attempt. Loss of the old key requires a fresh
 trusted setup procedure, not a directory update.
 
@@ -90,6 +109,47 @@ intent than was authenticated. A client must display the office, resource,
 operation, material parameters and digest-bound content before an action proof.
 If any parameter changes, obtain another attestation for a new request ID.
 
+## Proof for continuing and unattended work
+
+Every marked request needs its own attestation, because the intent names the
+message ID. That rule does not require a person for every request. Only the
+operations that the previous section lists need `action` proof. Every other
+marked request needs `session` proof, and a node gets `session` proof without a
+new human step:
+
+1. The node sends `principal.challenge.requested.v1` with level `session`,
+   the intent of the request that it will send, and in `grant_ids` the grants
+   that it will list in the request context. A person's client can send an
+   empty list here.
+2. The verifier authenticates the node by its pinned key. It then accepts one
+   of two bases. For a person's client, the basis is that person's current
+   login session at the verifier. For an enrolled service node, such as a
+   worker, the basis is a current delegation grant that names the original
+   principal, this node, the operation type and every resource in the intent.
+   The verifier reads each listed grant at the authority with
+   `authority.grant.resolve.requested.v1`, which only the pinned verifier may
+   send. It does not trust a grant that the node only asserts.
+3. When a basis holds, the verifier answers with
+   `principal.attestation.issued.v1` and sends no
+   `principal.challenge.issued.v1`. A client MUST accept an attestation that
+   has no earlier challenge message. When a person's client has no current
+   session, the verifier sends `principal.challenge.issued.v1` and the person
+   logs in, as in the previous section. When a service node has no valid
+   delegation, the verifier refuses with `proof_required`.
+
+The attestation names the original principal. Its expiry is no later than the
+session or the grant that is its basis. A `session` attestation that rests on a
+delegation never satisfies an `action` requirement.
+
+This is how long work continues. A requester that offers gated work first gets
+`action` proof for one `authority.grant.requested.v1`. That child grant names
+the worker node, every operation type that the worker will send (the lease and
+effect operations, and any stream operation), the one resource, and an expiry
+no later than the job deadline. During the job, the worker gets a `session`
+attestation for each of those requests on that basis. No person acts again until the grant expires or is revoked. A lease
+renewal, a replay page, a snapshot page, a subscription renewal and a retry of
+`thread.message.requested.v1` after `version_conflict` all use `session` proof.
+
 ## Grants and authorization
 
 Initial setup pins the verifier, creates the first owner grant and supplies its
@@ -135,7 +195,8 @@ proposed cost. The authority verifies the principal attestation with its trusted
 issuer and checks the full current grant chain. Fail closed on missing evidence,
 expired session/grant, stale revision, office mismatch, over-budget request or an
 unreachable verifier. The reply `authority.check.completed.v1` is allow/deny with
-decision ID, intent digest, grant revisions, expires-at and stable code. An allow
+decision ID, intent digest, grant revisions, expires-at, the earliest expiry of
+the checked grants in `grants_expire_at` (null on deny) and stable code. An allow
 expires within 30 seconds and is specific to that request and receiver.
 
 An allow is evidence for preparation; it does not authorize an external effect.
