@@ -1,0 +1,366 @@
+[
+  {
+    "protocol": "desk-actors/1",
+    "id": "00000000000000000000000000000001",
+    "kind": "request",
+    "type": "stream.subscription.requested.v1",
+    "from": "phone",
+    "to": "desk",
+    "key_id": "phone/1",
+    "created_at": "2026-12-18T12:00:00.000Z",
+    "expires_at": "2026-12-18T12:05:00.000Z",
+    "priority": "normal",
+    "correlation_id": "00000000000000000000000000000001",
+    "causation_id": null,
+    "body": {
+      "context": {
+        "office_id": "office-a",
+        "principal_id": "alice",
+        "grant_ids": [
+          "g1"
+        ],
+        "attestation_id": "proof1"
+      },
+      "params": {
+        "stream_id": "s",
+        "after": 41
+      }
+    }
+  },
+  {
+    "protocol": "desk-actors/1",
+    "id": "00000000000000000000000000000002",
+    "kind": "reply",
+    "type": "stream.subscription.accepted.v1",
+    "from": "desk",
+    "to": "phone",
+    "key_id": "desk/1",
+    "created_at": "2026-12-18T12:00:00.000Z",
+    "expires_at": "2026-12-18T12:05:00.000Z",
+    "priority": "normal",
+    "correlation_id": "00000000000000000000000000000001",
+    "causation_id": "00000000000000000000000000000001",
+    "body": {
+      "subscription_id": "sub",
+      "stream_id": "s",
+      "through": 41,
+      "expires_at": "2026-12-18T12:30:00.000Z"
+    }
+  },
+  {
+    "protocol": "desk-actors/1",
+    "id": "00000000000000000000000000000003",
+    "kind": "request",
+    "type": "thread.message.requested.v1",
+    "from": "phone",
+    "to": "desk",
+    "key_id": "phone/1",
+    "created_at": "2026-12-18T12:00:00.000Z",
+    "expires_at": "2026-12-18T12:05:00.000Z",
+    "priority": "normal",
+    "correlation_id": "00000000000000000000000000000003",
+    "causation_id": null,
+    "body": {
+      "context": {
+        "office_id": "office-a",
+        "principal_id": "alice",
+        "grant_ids": [
+          "g1"
+        ],
+        "attestation_id": "proof3"
+      },
+      "params": {
+        "post_id": "p8",
+        "thread_id": "t",
+        "expected_revision": 7,
+        "text": "Ready",
+        "artifacts": []
+      }
+    }
+  },
+  {
+    "protocol": "desk-actors/1",
+    "id": "00000000000000000000000000000004",
+    "kind": "reply",
+    "type": "thread.message.completed.v1",
+    "from": "desk",
+    "to": "phone",
+    "key_id": "desk/1",
+    "created_at": "2026-12-18T12:00:00.000Z",
+    "expires_at": "2026-12-18T12:05:00.000Z",
+    "priority": "normal",
+    "correlation_id": "00000000000000000000000000000003",
+    "causation_id": "00000000000000000000000000000003",
+    "body": {
+      "post": {
+        "post_id": "p8",
+        "thread_id": "t",
+        "revision": 8,
+        "text": "Ready",
+        "artifacts": [],
+        "principal_id": "alice"
+      }
+    }
+  },
+  {
+    "protocol": "desk-actors/1",
+    "id": "00000000000000000000000000000005",
+    "kind": "event",
+    "type": "stream.delivered.v1",
+    "from": "desk",
+    "to": "phone",
+    "key_id": "desk/1",
+    "created_at": "2026-12-18T12:00:00.000Z",
+    "expires_at": "2026-12-18T12:05:00.000Z",
+    "priority": "normal",
+    "correlation_id": "00000000000000000000000000000001",
+    "causation_id": "00000000000000000000000000000001",
+    "body": {
+      "subscription_id": "sub",
+      "fact": {
+        "event_id": "evt43",
+        "issuer": "desk",
+        "stream_id": "s",
+        "sequence": 43,
+        "occurred_at": "2026-12-18T12:00:00.000Z",
+        "audience": "room-a",
+        "record": {
+          "kind": "post",
+          "value": {
+            "post_id": "p8",
+            "thread_id": "t",
+            "revision": 8,
+            "text": "Ready",
+            "artifacts": [],
+            "principal_id": "alice"
+          }
+        }
+      }
+    }
+  },
+  {
+    "protocol": "desk-actors/1",
+    "id": "00000000000000000000000000000006",
+    "kind": "request",
+    "type": "stream.replay.requested.v1",
+    "from": "phone",
+    "to": "desk",
+    "key_id": "phone/1",
+    "created_at": "2026-12-18T12:00:00.000Z",
+    "expires_at": "2026-12-18T12:05:00.000Z",
+    "priority": "normal",
+    "correlation_id": "00000000000000000000000000000006",
+    "causation_id": null,
+    "body": {
+      "context": {
+        "office_id": "office-a",
+        "principal_id": "alice",
+        "grant_ids": [
+          "g1"
+        ],
+        "attestation_id": "proof6"
+      },
+      "params": {
+        "stream_id": "s",
+        "after": 41,
+        "through": 43
+      }
+    }
+  },
+  {
+    "protocol": "desk-actors/1",
+    "id": "00000000000000000000000000000007",
+    "kind": "reply",
+    "type": "stream.replay.completed.v1",
+    "from": "desk",
+    "to": "phone",
+    "key_id": "desk/1",
+    "created_at": "2026-12-18T12:00:00.000Z",
+    "expires_at": "2026-12-18T12:05:00.000Z",
+    "priority": "normal",
+    "correlation_id": "00000000000000000000000000000006",
+    "causation_id": "00000000000000000000000000000006",
+    "body": {
+      "stream_id": "s",
+      "through": 43,
+      "facts": [
+        {
+          "event_id": "evt42",
+          "issuer": "desk",
+          "stream_id": "s",
+          "sequence": 42,
+          "occurred_at": "2026-12-18T12:00:00.000Z",
+          "audience": "room-a",
+          "record": {
+            "kind": "post",
+            "value": {
+              "post_id": "p7",
+              "thread_id": "t",
+              "revision": 7,
+              "text": "Check",
+              "artifacts": [],
+              "principal_id": "alice"
+            }
+          }
+        },
+        {
+          "event_id": "evt43",
+          "issuer": "desk",
+          "stream_id": "s",
+          "sequence": 43,
+          "occurred_at": "2026-12-18T12:00:00.000Z",
+          "audience": "room-a",
+          "record": {
+            "kind": "post",
+            "value": {
+              "post_id": "p8",
+              "thread_id": "t",
+              "revision": 8,
+              "text": "Ready",
+              "artifacts": [],
+              "principal_id": "alice"
+            }
+          }
+        }
+      ],
+      "more": false
+    }
+  },
+  {
+    "protocol": "desk-actors/1",
+    "id": "00000000000000000000000000000008",
+    "kind": "request",
+    "type": "work.requested.v1",
+    "from": "desk",
+    "to": "worker",
+    "key_id": "desk/1",
+    "created_at": "2026-12-18T12:00:00.000Z",
+    "expires_at": "2026-12-18T12:05:00.000Z",
+    "priority": "normal",
+    "correlation_id": "00000000000000000000000000000008",
+    "causation_id": null,
+    "body": {
+      "context": {
+        "office_id": "office-a",
+        "principal_id": "alice",
+        "grant_ids": [
+          "g1"
+        ],
+        "attestation_id": "proof8"
+      },
+      "params": {
+        "job_id": "J",
+        "work_key": "K",
+        "scope": null,
+        "brief": "abc",
+        "brief_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "needs": [
+          "length"
+        ],
+        "isolation": "pure",
+        "deadline": "2026-12-18T12:10:00.000Z",
+        "cost": {
+          "minor": 0,
+          "currency": "USD"
+        },
+        "criteria": "Return byte count",
+        "audience": "alice",
+        "gate": null
+      }
+    }
+  },
+  {
+    "protocol": "desk-actors/1",
+    "id": "00000000000000000000000000000009",
+    "kind": "reply",
+    "type": "work.accepted.v1",
+    "from": "worker",
+    "to": "desk",
+    "key_id": "worker/1",
+    "created_at": "2026-12-18T12:00:00.000Z",
+    "expires_at": "2026-12-18T12:05:00.000Z",
+    "priority": "normal",
+    "correlation_id": "00000000000000000000000000000008",
+    "causation_id": "00000000000000000000000000000008",
+    "body": {
+      "job_id": "J",
+      "attempt_id": "A",
+      "deadline": "2026-12-18T12:10:00.000Z",
+      "cancellation": true,
+      "preemption": false,
+      "lease": null
+    }
+  },
+  {
+    "protocol": "desk-actors/1",
+    "id": "0000000000000000000000000000000a",
+    "kind": "request",
+    "type": "work.cancel.requested.v1",
+    "from": "desk",
+    "to": "worker",
+    "key_id": "desk/1",
+    "created_at": "2026-12-18T12:00:00.000Z",
+    "expires_at": "2026-12-18T12:05:00.000Z",
+    "priority": "normal",
+    "correlation_id": "0000000000000000000000000000000a",
+    "causation_id": null,
+    "body": {
+      "context": {
+        "office_id": "office-a",
+        "principal_id": "alice",
+        "grant_ids": [
+          "g1"
+        ],
+        "attestation_id": "proof10"
+      },
+      "params": {
+        "job_id": "J",
+        "attempt_id": "A"
+      }
+    }
+  },
+  {
+    "protocol": "desk-actors/1",
+    "id": "0000000000000000000000000000000b",
+    "kind": "reply",
+    "type": "work.finished.v1",
+    "from": "worker",
+    "to": "desk",
+    "key_id": "worker/1",
+    "created_at": "2026-12-18T12:00:00.000Z",
+    "expires_at": "2026-12-18T12:05:00.000Z",
+    "priority": "normal",
+    "correlation_id": "00000000000000000000000000000008",
+    "causation_id": "00000000000000000000000000000008",
+    "body": {
+      "outcome": {
+        "job_id": "J",
+        "attempt_id": "A",
+        "state": "completed",
+        "result": {
+          "bytes": 3
+        },
+        "evidence": [],
+        "effects": "none",
+        "actions": []
+      }
+    }
+  },
+  {
+    "protocol": "desk-actors/1",
+    "id": "0000000000000000000000000000000c",
+    "kind": "reply",
+    "type": "work.cancel.completed.v1",
+    "from": "worker",
+    "to": "desk",
+    "key_id": "worker/1",
+    "created_at": "2026-12-18T12:00:00.000Z",
+    "expires_at": "2026-12-18T12:05:00.000Z",
+    "priority": "normal",
+    "correlation_id": "0000000000000000000000000000000a",
+    "causation_id": "0000000000000000000000000000000a",
+    "body": {
+      "disposition": "completed_first"
+    }
+  }
+]

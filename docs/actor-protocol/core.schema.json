@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:desk-actors:1:core-draft",
+  "$comment": "Editorial candidate. Decode payload and separately validate it against #/$defs/message; contentSchema is not automatic validation in all validators. Apply the prose semantic rules as well.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["payload", "signature"],
+  "properties": {
+    "payload": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 32768,
+      "contentMediaType": "application/json",
+      "contentSchema": {"$ref": "#/$defs/message"}
+    },
+    "signature": {"type": "string", "pattern": "^[A-Za-z0-9_-]{85}[AQgw]$"}
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "identity": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[!-~]+$"},
+    "stamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "id", "kind", "type", "from", "to", "key_id", "created_at", "expires_at", "priority", "correlation_id", "causation_id", "body"],
+      "properties": {
+        "protocol": {"const": "desk-actors/1"},
+        "id": {"$ref": "#/$defs/id"},
+        "kind": {"enum": ["request", "reply", "event", "receipt"]},
+        "type": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$"},
+        "from": {"$ref": "#/$defs/identity"},
+        "to": {"$ref": "#/$defs/identity"},
+        "key_id": {"$ref": "#/$defs/identity"},
+        "created_at": {"$ref": "#/$defs/stamp"},
+        "expires_at": {"anyOf": [{"$ref": "#/$defs/stamp"}, {"type": "null"}]},
+        "priority": {"enum": ["low", "normal", "high", "urgent"]},
+        "correlation_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "causation_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "body": {"type": "object"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"kind": {"const": "request"}}},
+          "then": {"properties": {"correlation_id": {"$ref": "#/$defs/id"}, "causation_id": {"type": "null"}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "reply"}}},
+          "then": {"properties": {"correlation_id": {"$ref": "#/$defs/id"}, "causation_id": {"$ref": "#/$defs/id"}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "receipt"}}},
+          "then": {
+            "properties": {
+              "type": {"const": "delivery.receipt.v1"},
+              "correlation_id": {"type": "null"},
+              "causation_id": {"$ref": "#/$defs/id"},
+              "body": {"$ref": "#/$defs/receipt"}
+            }
+          }
+        },
+        {
+          "if": {"properties": {"type": {"const": "delivery.receipt.v1"}}},
+          "then": {"properties": {"kind": {"const": "receipt"}}}
+        },
+        {
+          "if": {"properties": {"type": {"const": "protocol.hello.v1"}}},
+          "then": {"properties": {"kind": {"const": "request"}, "body": {"$ref": "#/$defs/hello"}}}
+        },
+        {
+          "if": {"properties": {"type": {"const": "protocol.hello.completed.v1"}}},
+          "then": {"properties": {"kind": {"const": "reply"}, "body": {"$ref": "#/$defs/hello"}}}
+        },
+        {
+          "if": {"properties": {"type": {"const": "request.refused.v1"}}},
+          "then": {"properties": {"kind": {"const": "reply"}, "body": {"$ref": "#/$defs/refusal"}}}
+        }
+      ]
+    },
+    "hello": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profiles", "max_wire_bytes"],
+      "properties": {
+        "profiles": {
+          "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]+$"}
+        },
+        "max_wire_bytes": {"type": "integer", "minimum": 1024, "maximum": 65536}
+      }
+    },
+    "refusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "details"],
+      "properties": {"code": {"const": "unsupported_type"}, "details": {"type": "object", "maxProperties": 0}}
+    },
+    "receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["message_id", "payload_sha256", "status", "code", "retry_after_ms"],
+      "properties": {
+        "message_id": {"$ref": "#/$defs/id"},
+        "payload_sha256": {"$ref": "#/$defs/digest"},
+        "status": {"enum": ["stored", "duplicate", "rejected", "retry"]},
+        "code": {"type": ["string", "null"]},
+        "retry_after_ms": {"type": ["integer", "null"]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"enum": ["stored", "duplicate"]}}},
+          "then": {"properties": {"code": {"type": "null"}, "retry_after_ms": {"type": "null"}}}
+        },
+        {
+          "if": {"properties": {"status": {"const": "rejected"}}},
+          "then": {
+            "properties": {
+              "code": {"enum": ["invalid_envelope", "unauthenticated", "wrong_recipient", "unsupported_protocol", "invalid_schema", "forbidden", "expired", "clock_skew", "id_conflict"]},
+              "retry_after_ms": {"type": "null"}
+            }
+          }
+        },
+        {
+          "if": {"properties": {"status": {"const": "retry"}}},
+          "then": {
+            "properties": {
+              "code": {"enum": ["overloaded", "temporarily_unavailable"]},
+              "retry_after_ms": {"type": "integer", "minimum": 1, "maximum": 300000}
+            }
+          }
+        }
+      ]
+    }
+  }
+}
