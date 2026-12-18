@@ -906,6 +906,30 @@
         }
       }
     },
+    "identity.rotated.v1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "peer",
+        "old_key_id",
+        "effective_at",
+        "receive_until"
+      ],
+      "properties": {
+        "peer": {
+          "$ref": "#/$defs/Peer"
+        },
+        "old_key_id": {
+          "$ref": "#/$defs/id"
+        },
+        "effective_at": {
+          "$ref": "#/$defs/t"
+        },
+        "receive_until": {
+          "$ref": "#/$defs/t"
+        }
+      }
+    },
     "identity.address.requested.v1": {
       "type": "object",
       "additionalProperties": false,
@@ -995,7 +1019,8 @@
         "office_id",
         "intent_digest",
         "level",
-        "intent"
+        "intent",
+        "grant_ids"
       ],
       "properties": {
         "principal_id": {
@@ -1018,6 +1043,14 @@
         },
         "intent": {
           "$ref": "#/$defs/obj"
+        },
+        "grant_ids": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
         }
       }
     },
@@ -1192,6 +1225,30 @@
         }
       }
     },
+    "authority.grant.resolve.requested.v1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "grant_id"
+      ],
+      "properties": {
+        "grant_id": {
+          "$ref": "#/$defs/id"
+        }
+      }
+    },
+    "authority.grant.resolve.completed.v1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "grant"
+      ],
+      "properties": {
+        "grant": {
+          "$ref": "#/$defs/Grant"
+        }
+      }
+    },
     "authority.check.requested.v1": {
       "type": "object",
       "additionalProperties": false,
@@ -1246,7 +1303,8 @@
         "intent_digest",
         "grants",
         "expires_at",
-        "code"
+        "code",
+        "grants_expire_at"
       ],
       "properties": {
         "allowed": {
@@ -1272,6 +1330,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "grants_expire_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/t"
             },
             {
               "type": "null"
@@ -3401,6 +3469,25 @@
       ],
       "properties": {
         "kind": {
+          "const": "event"
+        },
+        "type": {
+          "const": "identity.rotated.v1"
+        },
+        "body": {
+          "$ref": "#/$defs/identity.rotated.v1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "kind",
+        "type",
+        "body"
+      ],
+      "properties": {
+        "kind": {
           "const": "request"
         },
         "type": {
@@ -3636,6 +3723,44 @@
         },
         "body": {
           "$ref": "#/$defs/authority.grant.issued.v1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "kind",
+        "type",
+        "body"
+      ],
+      "properties": {
+        "kind": {
+          "const": "request"
+        },
+        "type": {
+          "const": "authority.grant.resolve.requested.v1"
+        },
+        "body": {
+          "$ref": "#/$defs/authority.grant.resolve.requested.v1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "kind",
+        "type",
+        "body"
+      ],
+      "properties": {
+        "kind": {
+          "const": "reply"
+        },
+        "type": {
+          "const": "authority.grant.resolve.completed.v1"
+        },
+        "body": {
+          "$ref": "#/$defs/authority.grant.resolve.completed.v1"
         }
       }
     },

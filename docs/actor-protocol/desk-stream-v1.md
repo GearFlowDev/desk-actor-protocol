@@ -27,7 +27,7 @@ Every successful desk mutation commits the record, authorized event facts and re
 
 An audience is an ID that names a disclosure group. A stream is bound to one audience ID for its whole life. Two different changes follow different rules:
 
-- **A membership change** adds or removes a principal in the group. The audience ID stays the same, so the audience of the stream does not change. The room stream and the thread streams of that room continue with the same IDs and the next sequence. Close the subscriptions and cursors of a removed principal. An added principal may subscribe. It sees earlier history only under current policy: the issuer may answer its first cursor with stream.cursor_expired and a snapshot at the join position.
+- **A membership change** adds or removes a principal in the group. The audience ID stays the same, so the audience of the stream does not change. The room stream and the thread streams of that room continue with the same IDs and the next sequence. Close the subscriptions and cursors of a removed principal. An added principal may subscribe. It sees earlier history only under current policy.
 - **A change of visibility cohort** gives a record a different audience ID. Issue a fresh stream ID, close old subscriptions and require a fresh listing. Never expose the former cohort's sequence numbers. A thread gets its new ID in Thread.stream_id. The stream ID of a room or an artifact equals the resource ID and cannot change, so a room or artifact stream with a changed audience ID retires permanently. Create a new room, or re-register the artifact under a new ID, to change the audience.
 
 ## stream/1

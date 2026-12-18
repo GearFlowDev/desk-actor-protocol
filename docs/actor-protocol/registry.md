@@ -33,14 +33,16 @@ Membership room_id principal_id role:reader|writer|owner|removed revision:n
 identity.enrollment.requested node_id key_id public_key:b32 inbox:url profiles:*id principal_id invitation >identity.challenge.issued enrollment_id challenge:b32 expires_at:t
 identity.challenge.answered enrollment_id challenge:b32 >identity.enrollment.completed peer:Peer office_id principal_id
 identity.rotation.requested node_id old_key_id key_id public_key:b32 revision:n proof:b64 >identity.rotation.completed peer:Peer old_key_id effective_at:t receive_until:t
+@identity.rotated peer:Peer old_key_id effective_at:t receive_until:t
 identity.address.requested node_id inbox:url revision:n >identity.address.completed peer:Peer
 identity.probe.requested nonce:b32 >identity.probe.completed nonce:b32
 identity.resolve.requested node_id >identity.resolve.completed peer:Peer
-principal.challenge.requested principal_id client_node office_id intent_digest:h level:session|action intent:obj >principal.challenge.issued challenge_id nonce:b32 verification_uri:url expires_at:t principal_id intent_digest:h
+principal.challenge.requested principal_id client_node office_id intent_digest:h level:session|action intent:obj grant_ids:*id >principal.challenge.issued challenge_id nonce:b32 verification_uri:url expires_at:t principal_id intent_digest:h
 +principal.attestation.issued attestation_id issuer principal_id office_id client_node intent_digest:h level:session|action issued_at:t expires_at:t session_revision:n
 principal.verify.requested attestation_id client_node principal_id office_id intent_digest:h >principal.verify.completed valid:b level:session|action expires_at:t
 !authority.grant.requested grant:Grant >authority.grant.issued grant:Grant
-authority.check.requested sender request_id context:Context intent_digest:h operation resources:*id audience cost:Money >authority.check.completed allowed:b decision_id intent_digest:h grants:*Version expires_at:t code:?id
+authority.grant.resolve.requested grant_id >authority.grant.resolve.completed grant:Grant
+authority.check.requested sender request_id context:Context intent_digest:h operation resources:*id audience cost:Money >authority.check.completed allowed:b decision_id intent_digest:h grants:*Version expires_at:t grants_expire_at:?t code:?id
 authority.use.requested decision_id intent_digest:h action_id >authority.use.completed action_id receiver resources:*id intent_digest:h use_id position:p expires_at:t
 !authority.revocation.requested kind:grant|session|key|membership id expected_revision:n reason >authority.revocation.completed id revision:n
 @authority.revoked kind:grant|session|key|membership id revision:n

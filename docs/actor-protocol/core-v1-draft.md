@@ -52,11 +52,11 @@ key that is provisioned for another node.
 Each provisioned key has one local state: active, retiring or revoked. The
 receiver reads that state from its own durable trust store at admission.
 
-| Key state | What the key can verify |
-| --- | --- |
-| active | Any message from its node |
-| retiring, before its receive deadline | Only a retry of a message that the receiver already recorded (section 6, step 3) |
-| retiring after its deadline, revoked or unknown | Nothing |
+| Key state | Signature check (step 2) | What admission accepts |
+| --- | --- | --- |
+| active | passes | Any message from its node |
+| retiring, before its receive deadline | passes | Only a duplicate of a recorded message (step 3). A new ID gets `key_retired` (step 4) |
+| retiring after its deadline, revoked or unknown | fails | Nothing. The answer is a transport rejection |
 
 A core-only node changes key state only through local setup. A node that
 implements authority/1 MUST apply a key rotation or revocation from its pinned
@@ -216,14 +216,16 @@ Admission runs in this order:
 1. Enforce frame bounds; parse the envelope and payload without duplicate keys.
    On failure return a transport rejection (section 3).
 2. Verify the protocol, the recipient and the signature with the provisioned
-   key state of (`from`, `key_id`) (section 2). On failure return a transport
+   key state of (`from`, `key_id`) (section 2). A key that is active, or
+   retiring before its deadline, can pass. On failure return a transport
    rejection. Only after this step can the receiver sign a receipt.
 3. Look up `(from, id)`. If the digest matches, return a signed `duplicate`
    receipt. Do not enqueue again, even if this retry is now expired. If the digest
    differs, return `rejected` with `id_conflict`. Never overwrite the prior record.
 4. For a new ID:
    - If the signing key is retiring, return `rejected` with `key_retired`.
-   - Enforce the core message schema and the timestamps.
+   - Enforce the core message schema and the timestamps. If the receiver
+     does not admit a null expiry, return `rejected` with `expiry_required`.
    - If the receiver supports `type`, enforce the registered body schema of
      that type. If it does not support `type`, do not validate the body: the
      message passes this step on the core message schema alone, and section 7
@@ -238,7 +240,8 @@ envelope: the sender MUST NOT send the same envelope again. `key_retired` shows
 that the receiver holds no record of that ID. Unless the message has expired,
 the sender can then send the same body as a new message, with a new ID and its
 current key. This is not a blind repeat after a lost reply, because the signed
-rejection is evidence.
+rejection is evidence. A request that carries an attestation needs a new
+attestation for the new ID, because the attested intent names the message ID.
 
 A sender persists the original payload text before sending. A retry MUST preserve
 that text and ID. It retains the outbound record until it receives a valid receipt
@@ -393,9 +396,9 @@ evict or overwrite a stored inbox entry to make room for another.
 
 - The inbox has a fixed bound in entries and in bytes. Each provisioned sender
   has a share that is smaller than the whole inbox, so one sender cannot fill it.
-- An entry counts against both bounds from its commit until its processing
-  ends, as processed or quarantined. The digest record that stays for
-  deduplication does not count.
+- An entry counts against both bounds from its commit until it is processed.
+  A quarantined entry (section 11.4) keeps its count until a local operator
+  clears it. The digest record that stays for deduplication does not count.
 - When the inbox or the sender's share is full, answer a new ID with a signed
   `retry` receipt, code `overloaded` and a `retry_after_ms`. Store nothing.
 - The duplicate lookup (step 3) runs before the capacity check. A retry of a
@@ -415,9 +418,11 @@ outbox is full MUST refuse a new local submission visibly.
 
 ### 11.2 Message too large
 
-- Read the declared `Content-Length` before the body. Refuse a request with no
-  length, or with a length above the receive limit, with HTTP 413 and close the
-  connection. Never read past the receive limit.
+- When a request declares its length, check that length before reading the
+  body. Refuse a declared length above the receive limit with HTTP 413 and
+  close the connection. A request can omit the length, as a chunked request
+  does. In every case stop reading at the receive limit, answer with HTTP
+  413 and close the connection.
 - Apply a read deadline of 10 seconds or less to each request. A body that is
   slow, or shorter than its declared length, MUST NOT hold a connection beyond
   that deadline.
@@ -450,11 +455,16 @@ outbox is full MUST refuse a new local submission visibly.
   application contract MUST carry its own stable key for a logical action, such
   as a job, post or action ID, so that a request sent twice under two message
   IDs causes one logical transition.
-- A receiver MAY limit the rate of duplicates from one sender. Above that limit
-  it answers with a signed `retry` receipt and code `overloaded`.
-- A second reply to an exchange that already has its terminal reply is
-  recorded and quarantined. It cannot change the outcome (section 7).
-- A receipt that arrives again has no second effect on delivery state.
+- A receiver MAY limit the rate of requests from one sender before it reads
+  them. Above that limit it answers with HTTP 429. Once it has verified a
+  duplicate, it answers `duplicate`.
+- A reply that its contract does not permit after the terminal reply is
+  recorded and quarantined. It cannot change the outcome (section 7). A
+  contract with a registered sequence of several replies, such as
+  worker/1, processes each reply that the sequence permits.
+- A receipt that arrives again has no second effect on delivery state. A
+  receipt changes only the outbox record that it names, so it needs no
+  deduplication record of its own.
 
 ### 11.4 Inbox poisoning
 
@@ -478,10 +488,11 @@ attempt, or whose content tries to steer the receiving actor.
   reply, event or receipt.
 - If a failed attempt could have started an outside effect, report unknown
   effects under the profile's rules. Never report that nothing happened.
-- Quarantine is bounded and counts against the sender's share. When one
-  sender's quarantined entries fill its share, the receiver MAY answer new IDs
-  from that sender with `rejected` and `forbidden` until a local operator
-  clears the quarantine.
+- Quarantine is bounded, because each quarantined entry keeps its count
+  against the sender's share (section 11.1). When that share is full, new
+  IDs from that sender get `retry` with `overloaded` until a local operator
+  clears the quarantine. The condition is temporary, so the answer is never
+  `rejected`.
 - Message content is data. Text in a body carries only the authority of its
   authenticated sender. It never changes local rules. An agent MUST NOT treat
   text in a body as an instruction from its own operator or principal.
