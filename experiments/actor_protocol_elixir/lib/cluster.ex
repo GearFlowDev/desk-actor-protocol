@@ -29,16 +29,19 @@ defmodule Desk.ActorReference.Cluster do
     owner = self()
     probe_config = %{id: "probe", peers: peers}
 
-    probe =
-      spawn(fn ->
-        receive do
-          {:listen, listener} -> collect(listener, owner, probe_config)
-        end
-      end)
+    probe = start_probe(probe_listener, owner, probe_config, nil)
+    # The harness holds every test key, so a test can sign as any configured peer.
+    signers = Map.new(keys, fn {name, {_, private}} -> {name, private} end)
 
-    :ok = :gen_tcp.controlling_process(probe_listener, probe)
-    send(probe, {:listen, probe_listener})
-    cluster = %{root: root, peers: peers, key: probe_key, probe: probe, nodes: %{}}
+    cluster = %{
+      root: root,
+      peers: peers,
+      key: probe_key,
+      keys: signers,
+      probe: probe,
+      nodes: %{}
+    }
+
     Process.put({__MODULE__, root}, cluster)
 
     try do
@@ -52,6 +55,8 @@ defmodule Desk.ActorReference.Cluster do
           peers: peers,
           path: Path.join(root, name <> ".state"),
           executor: name in ["desk-b", "worker"],
+          retry_base_ms: 20,
+          retry_cap_ms: 300,
           directory: [
             %{"id" => "worker", "port" => peers["worker"].port},
             %{"id" => "desk-b", "port" => peers["desk-b"].port}
@@ -138,9 +143,43 @@ defmodule Desk.ActorReference.Cluster do
   end
 
   def request(cluster, target, type, body \\ %{}, id \\ Wire.id()) do
-    envelope = Wire.envelope("probe", target, type, body, cluster.key, id)
+    request_as(cluster, "probe", target, type, body, id)
+  end
+
+  @doc "Send a message signed with another peer's test key. Replies go to that peer."
+  def request_as(cluster, sender, target, type, body \\ %{}, id \\ Wire.id()) do
+    envelope = Wire.envelope(sender, target, type, body, cluster.keys[sender], id)
     {:ok, receipt} = Wire.send_message(cluster.peers[target], envelope)
     {id, receipt, envelope}
+  end
+
+  @doc "Harness control: change a stopped node's local config before it starts again."
+  def configure(cluster, name, changes) do
+    path = Path.join(cluster.root, name <> ".config")
+    config = path |> File.read!() |> :erlang.binary_to_term([:safe])
+    File.write!(path, :erlang.term_to_binary(Map.merge(config, Map.new(changes))))
+    cluster
+  end
+
+  @doc """
+  Replace the probe with one whose answers come from `responder.(message, attempt)`.
+  A nil answer gives the normal receipt and reports the message as observed. Any
+  other map or binary is sent back as the answer instead. Every delivery attempt is
+  reported to the test process as `{:attempt, text, count}`.
+  """
+  def replace_probe(cluster, responder) do
+    reference = Process.monitor(cluster.probe)
+    Process.exit(cluster.probe, :kill)
+
+    receive do
+      {:DOWN, ^reference, _, _, _} -> :ok
+    end
+
+    {:ok, listener} = Wire.listen(cluster.peers["probe"].port)
+    probe = start_probe(listener, self(), %{id: "probe", peers: cluster.peers}, responder)
+    cluster = %{cluster | probe: probe}
+    Process.put({__MODULE__, cluster.root}, cluster)
+    cluster
   end
 
   def submit(cluster, origin, target, task, delay \\ 0) do
@@ -211,17 +250,52 @@ defmodule Desk.ActorReference.Cluster do
     end
   end
 
-  defp collect(listener, owner, config) do
+  defp start_probe(listener, owner, config, responder) do
+    probe =
+      spawn(fn ->
+        receive do
+          {:listen, listener} -> collect(listener, owner, config, responder, %{})
+        end
+      end)
+
+    :ok = :gen_tcp.controlling_process(listener, probe)
+    send(probe, {:listen, listener})
+    probe
+  end
+
+  defp collect(listener, owner, config, responder, counts) do
     case :gen_tcp.accept(listener) do
       {:ok, socket} ->
-        with {:ok, bytes} <- :gen_tcp.recv(socket, 0, 1_000),
-             {:ok, message} <- Wire.verify(Wire.decode(bytes), config) do
-          send(owner, {:observed, message})
-          :gen_tcp.send(socket, Wire.encode(%{"receipt" => message["id"]}))
-        end
+        counts =
+          with {:ok, bytes} <- :gen_tcp.recv(socket, 0, 1_000),
+               {:ok, message} <- Wire.verify(Wire.decode(bytes), config) do
+            text = message["body"]["text"]
+            counts = Map.update(counts, text, 1, &(&1 + 1))
+            answer = if responder, do: responder.(message, counts[text])
+            if responder, do: send(owner, {:attempt, text, counts[text]})
+
+            case answer do
+              nil ->
+                send(owner, {:observed, message})
+                :gen_tcp.send(socket, Wire.encode(%{"receipt" => message["id"]}))
+
+              :close ->
+                :ok
+
+              bytes when is_binary(bytes) ->
+                :gen_tcp.send(socket, bytes)
+
+              value ->
+                :gen_tcp.send(socket, Wire.encode(value))
+            end
+
+            counts
+          else
+            _ -> counts
+          end
 
         :gen_tcp.close(socket)
-        collect(listener, owner, config)
+        collect(listener, owner, config, responder, counts)
 
       {:error, :closed} ->
         :ok

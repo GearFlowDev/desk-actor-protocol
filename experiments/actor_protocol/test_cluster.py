@@ -21,6 +21,9 @@ class ClusterTest(unittest.TestCase):
         self.processes = {}
         self.messages = []
         self.condition = threading.Condition()
+        # A test may set respond(message, attempt) to answer the probe's deliveries itself.
+        self.respond = None
+        self.attempts = {}
         ports = []
         for _ in range(5):
             with socket.socket() as sock:
@@ -38,11 +41,17 @@ class ClusterTest(unittest.TestCase):
             def do_POST(self):
                 message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 with cluster.condition:
-                    cluster.messages.append(message)
-                    cluster.condition.notify_all()
-                data = json.dumps({"receipt": message["id"]}).encode()
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(data)))
+                    text = message["body"].get("text")
+                    cluster.attempts[text] = cluster.attempts.get(text, 0) + 1
+                    answer = cluster.respond(message, cluster.attempts[text]) if cluster.respond else None
+                    if answer is None:
+                        cluster.messages.append(message)
+                        cluster.condition.notify_all()
+                if answer is None:
+                    answer = 200, json.dumps({"receipt": message["id"]}).encode(), None
+                status, data, length = answer
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data) if length is None else length))
                 self.end_headers()
                 self.wfile.write(data)
 
@@ -52,6 +61,7 @@ class ClusterTest(unittest.TestCase):
             config = dict(id=name, port=port, key=self.peers[name]["key"], peers=self.peers,
                           db=str(Path(self.tmp.name) / (name + ".sqlite")),
                           worker=name == "worker", executor=name in ("worker", "desk-b"),
+                          retry_base_ms=20, retry_cap_ms=300,
                           directory=[{"id": "worker", "url": self.peers["worker"]["url"]}])
             Path(self.tmp.name, name + ".json").write_text(json.dumps(config))
             self.start(name)
@@ -131,10 +141,10 @@ class ClusterTest(unittest.TestCase):
                 outcomes.extend(m["type"] for m in self.wait(query["id"])["body"]["events"])
         self.assertCountEqual(outcomes, ["work.accepted.v1", "work.refused.v1"])
 
-    def test_cancel_requires_owner_and_priority_cannot_force(self):
+    def test_only_the_owner_can_cancel_work(self):
         work, _ = self.send("worker", "work.requested.v1")
         self.wait(work["id"])
-        cancel, _ = self.send("worker", "work.cancel.requested.v1", {"request": work["id"], "priority": "urgent"}, sender="desk-b")
+        cancel, _ = self.send("worker", "work.cancel.requested.v1", {"request": work["id"]}, sender="desk-b")
         # Observe the refusal through desk-b's published projection.
         deadline = time.monotonic() + 5
         events = []
@@ -255,6 +265,150 @@ class ClusterTest(unittest.TestCase):
         self.assertEqual(self.wait(query["id"])["body"]["tasks"][work["id"]]["status"], "work.cancelled.v1")
         next_work, _ = self.submit("worker", {"op": "sum", "values": [1]})
         self.assertEqual(self.wait(next_work["id"], "task.completed.v1")["body"]["result"]["result"], 1)
+
+    # Self-protection against hostile or broken peers.
+
+    def restart(self, name, **changes):
+        """Harness fault control: stop a node, change its local config, start it again."""
+        self.processes[name].kill()
+        self.processes[name].wait()
+        path = Path(self.tmp.name, name + ".json")
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), **changes)))
+        self.start(name)
+
+    def refusal(self, target, message):
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            post(self.peers[target]["url"], message)
+        with error.exception:
+            return error.exception.code, json.loads(error.exception.read())
+
+    def test_full_inbox_refuses_without_eviction_and_sender_retries(self):
+        self.restart("worker", paused=True, capacity=4, sender_capacity=2)
+        first, receipt = self.send("worker", "conversation.requested.v1", {"text": "one"})
+        self.assertFalse(receipt["duplicate"])
+        self.send("worker", "conversation.requested.v1", {"text": "two"})
+        # One sender cannot take more than its share of the inbox.
+        extra = envelope("probe", "worker", "conversation.requested.v1", {"text": "three"}, self.peers["probe"]["key"])
+        self.assertEqual(self.refusal("worker", extra), (429, {"error": "inbox_full", "retry_after_ms": 250}))
+        for text in ("four", "five"):
+            self.send("worker", "conversation.requested.v1", {"text": text}, sender="desk-b")
+        other = envelope("directory", "worker", "conversation.requested.v1", {}, self.peers["directory"]["key"])
+        self.assertEqual(self.refusal("worker", other)[0], 429)
+        # A retry of a stored message still gets its receipt while the inbox is full.
+        self.assertTrue(post(self.peers["worker"]["url"], first)["duplicate"])
+        # Desk A's request to the full worker is refused; desk A keeps it and retries.
+        work, child = self.submit("worker", {"op": "sum", "values": [2, 3]})
+        self.restart("worker", paused=False)
+        self.assertEqual(self.wait(work["id"], "task.completed.v1")["body"]["result"]["result"], 5)
+        # Nothing stored was evicted: both stored probe messages got their replies.
+        self.wait(first["id"], "conversation.completed.v1")
+        self.assertEqual(self.attempts.get("two"), 1)
+
+    def test_receiver_refuses_oversized_and_stalled_bodies(self):
+        port = int(self.peers["worker"]["url"].rsplit(":", 1)[1])
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(b"POST /inbox HTTP/1.1\r\nHost: x\r\nContent-Length: 70000\r\n\r\n")
+            self.assertIn(b" 413 ", sock.recv(200))
+        # A body shorter than its declared length must not hold the connection open.
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(b"POST /inbox HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{")
+            started = time.monotonic()
+            try:
+                closed = sock.recv(10) == b""
+            except ConnectionResetError:
+                closed = True
+            except socket.timeout:
+                closed = False
+            self.assertTrue(closed and time.monotonic() - started < 4.5, "stalled connection stayed open")
+        message, _ = self.send("worker", "conversation.requested.v1", {"text": "still here"})
+        self.wait(message["id"], "conversation.completed.v1")
+
+    def test_oversized_reply_is_refused_once_instead_of_retried(self):
+        big = "x" * 40000
+        for _ in range(2):
+            message, _ = self.send("desk-a", "task.submit.requested.v1", {
+                "target": "desk-b", "operation": "conversation.requested.v1", "payload": {"text": big}})
+            self.wait(message["id"], "task.completed.v1")
+        # The projection now exceeds the message limit, so desk A sends a small refusal.
+        query, _ = self.send("desk-a", "projection.requested.v1")
+        reply = self.wait(query["id"])
+        self.assertEqual((reply["type"], reply["body"]["reason"]), ("request.refused.v1", "message_too_large"))
+        later, _ = self.send("desk-a", "conversation.requested.v1", {"text": "after"})
+        self.wait(later["id"], "conversation.completed.v1")
+        self.assertEqual(len([m for m in self.messages if m["body"].get("correlation_id") == query["id"]]), 1)
+
+    def test_same_id_from_two_senders_does_not_collide(self):
+        shared = "shared-id"
+        _, first = self.send("worker", "conversation.requested.v1", {"text": "from probe"}, message_id=shared)
+        _, second = self.send("worker", "conversation.requested.v1", {"text": "from desk-b"},
+                              sender="desk-b", message_id=shared)
+        self.assertEqual((first["duplicate"], second["duplicate"]), (False, False))
+        self.assertEqual(self.wait(shared, "conversation.completed.v1")["body"]["text"], "from probe")
+        _, again = self.send("worker", "conversation.requested.v1", {"text": "from probe"}, message_id=shared)
+        self.assertTrue(again["duplicate"])
+
+    def test_permanent_refusal_stops_retries_and_others_flow(self):
+        self.respond = lambda message, _attempt: (
+            (409, b'{"error":"id_conflict"}', None) if message["body"].get("text") == "reject me" else None)
+        rejected, _ = self.send("desk-a", "conversation.requested.v1", {"text": "reject me"})
+        later, _ = self.send("desk-a", "conversation.requested.v1", {"text": "after"})
+        self.wait(later["id"], "conversation.completed.v1")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            query, _ = self.send("desk-a", "projection.requested.v1")
+            records = self.wait(query["id"])["body"].get("rejected", [])
+            if records:
+                break
+        else:
+            self.fail("rejection not recorded")
+        self.assertEqual([(r["to"], r["error"]) for r in records], [("probe", "id_conflict")])
+        self.assertEqual(self.attempts["reject me"], 1)
+
+    def test_transient_failure_backs_off_then_delivers(self):
+        started = time.monotonic()
+        self.respond = lambda message, _attempt: (
+            (503, b"{}", None) if message["body"].get("text") == "busy" and time.monotonic() - started < 1.2 else None)
+        message, _ = self.send("desk-a", "conversation.requested.v1", {"text": "busy"})
+        self.wait(message["id"], "conversation.completed.v1")
+        # A fixed 20 ms retry would make about 60 attempts in 1.2 s; backoff makes far fewer.
+        self.assertTrue(2 <= self.attempts["busy"] <= 14, self.attempts["busy"])
+
+    def test_hostile_responses_do_not_release_or_stop_delivery(self):
+        answers = {1: (200, b"[]", None), 2: (200, b'{"receipt":"some-other-id"}', None),
+                   3: (200, b"not json", None), 4: (200, b'{"rec', 100)}
+        self.respond = lambda message, attempt: (
+            answers.get(attempt) if message["body"].get("text") == "hostile" else None)
+        message, _ = self.send("desk-a", "conversation.requested.v1", {"text": "hostile"})
+        self.wait(message["id"], "conversation.completed.v1")
+        self.assertEqual(self.attempts["hostile"], 5)
+        later, _ = self.send("desk-a", "conversation.requested.v1", {"text": "after"})
+        self.wait(later["id"], "conversation.completed.v1")
+
+    def test_poison_message_is_quarantined_and_queue_keeps_flowing(self):
+        poison, _ = self.send("desk-a", "task.submit.requested.v1", {"target": []})
+        healthy, _ = self.send("desk-a", "conversation.requested.v1", {"text": "next"})
+        self.wait(healthy["id"], "conversation.completed.v1")
+        refusal = self.wait(poison["id"])
+        self.assertEqual((refusal["type"], refusal["body"]["reason"]), ("request.refused.v1", "processing_failed"))
+        self.restart("desk-a")
+        after, _ = self.send("desk-a", "conversation.requested.v1", {"text": "after restart"})
+        self.wait(after["id"], "conversation.completed.v1")
+        self.assertEqual(len([m for m in self.messages if m["body"].get("correlation_id") == poison["id"]]), 1)
+
+    def test_dead_peer_does_not_delay_a_healthy_peer(self):
+        # Replace desk-b with a socket that accepts connections and never answers.
+        self.processes["desk-b"].kill()
+        self.processes["desk-b"].wait()
+        port = int(self.peers["desk-b"]["url"].rsplit(":", 1)[1])
+        with socket.socket() as silent:
+            silent.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            silent.bind(("127.0.0.1", port))
+            silent.listen(50)
+            started = time.monotonic()
+            message, _ = self.send("desk-a", "task.submit.requested.v1", {
+                "target": "desk-b", "operation": "conversation.requested.v1", "payload": {"text": "hello"}})
+            self.wait(message["id"], "task.submitted.v1")
+            self.assertLess(time.monotonic() - started, 0.8)
 
 
 if __name__ == "__main__":

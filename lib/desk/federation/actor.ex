@@ -10,6 +10,11 @@ defmodule Desk.Federation.Actor do
   implementation details. A directory, desk and worker use this same actor type.
   """
 
+  # Failed processing attempts before an inbox entry or a task is given up.
+  @max_attempts 3
+  # Delivery errors that retrying cannot fix.
+  @permanent ["id_conflict", "invalid_or_unauthorized", "message_too_large"]
+
   def start_link(config), do: GenServer.start_link(__MODULE__, config)
 
   @impl true
@@ -24,6 +29,9 @@ defmodule Desk.Federation.Actor do
       listener: listener,
       acceptor: acceptor,
       flights: MapSet.new(),
+      # Outbox id => {failed attempts, next monotonic ms}. Kept in memory only.
+      retry: %{},
+      deliver_timer: nil,
       timer: nil
     }
 
@@ -40,22 +48,29 @@ defmodule Desk.Federation.Actor do
     end
   end
 
+  # The dedupe key is {sender, id}. The digest covers the signed payload.
   defp receive_message(message, envelope, state) do
-    id = message["id"]
-    digest = :crypto.hash(:sha256, Wire.encode(envelope))
+    %{"id" => id, "from" => from} = message
+    key = {from, id}
+    digest = :crypto.hash(:sha256, envelope["payload"])
+    queue = state.data.queue
 
-    case Map.get(state.data.inbox, id) do
+    case Map.get(state.data.inbox, key) do
       ^digest ->
         {:reply, %{"receipt" => id, "duplicate" => true}, state}
 
       nil ->
-        if length(state.data.queue) >= Map.get(state.config, :inbox_limit, 1_000) do
-          {:reply, %{"error" => "inbox_full", "retry_after_ms" => 50}, state}
+        mine = Enum.count(queue, &(&1.message["from"] == from))
+
+        # A full inbox stores nothing and evicts nothing; the sender retries later.
+        if length(queue) >= Map.get(state.config, :inbox_limit, 1_000) or
+             mine >= Map.get(state.config, :sender_limit, 250) do
+          {:reply, %{"error" => "inbox_full", "retry_after_ms" => 250}, state}
         else
           data = %{
             state.data
-            | inbox: Map.put(state.data.inbox, id, digest),
-              queue: state.data.queue ++ [message]
+            | inbox: Map.put(state.data.inbox, key, digest),
+              queue: queue ++ [%{message: message, attempts: 0}]
           }
 
           state = persist(state, data)
@@ -69,11 +84,25 @@ defmodule Desk.Federation.Actor do
   end
 
   @impl true
+  def handle_info(:consume, %{config: %{consume: false}} = state), do: {:noreply, state}
   def handle_info(:consume, %{data: %{queue: []}} = state), do: {:noreply, state}
 
   def handle_info(:consume, state) do
-    [message | rest] = state.data.queue
-    data = react(message, %{state.data | queue: rest}, state.config)
+    [entry | rest] = state.data.queue
+    entry = %{entry | attempts: entry.attempts + 1}
+    # Count the attempt durably first, so a crash during processing also counts.
+    state = persist(state, %{state.data | queue: [entry | rest]})
+
+    data =
+      with true <- entry.attempts <= @max_attempts,
+           {:ok, data} <-
+             guarded(fn -> react(entry.message, %{state.data | queue: rest}, state.config) end) do
+        data
+      else
+        _ when entry.attempts < @max_attempts -> state.data
+        _ -> quarantine(state.data, entry, rest, state.config)
+      end
+
     state = persist(state, data) |> schedule()
     send(self(), :consume)
     send(self(), :deliver)
@@ -91,11 +120,7 @@ defmodule Desk.Federation.Actor do
         if due > System.system_time(:millisecond) do
           {:noreply, schedule(state)}
         else
-          active = state.data.active
-          {type, body} = compute(active.task, state.config.id)
-          data = reply(%{state.data | active: nil}, active.message, type, body, state.config)
-          send(self(), :deliver)
-          {:noreply, persist(state, data)}
+          {:noreply, execute(state)}
         end
 
       _ ->
@@ -104,37 +129,152 @@ defmodule Desk.Federation.Actor do
   end
 
   def handle_info(:deliver, state) do
-    flights =
-      Enum.reduce(state.data.outbox, state.flights, fn {id, message}, flights ->
-        if MapSet.member?(flights, id) do
-          flights
-        else
-          actor = self()
-          peer = state.config.peers[message.target]
+    now = System.monotonic_time(:millisecond)
 
-          spawn(fn ->
-            result = Wire.send_message(peer, message.envelope)
-            send(actor, {:delivered, id, result})
-          end)
+    {flights, wake} =
+      Enum.reduce(state.data.outbox, {state.flights, nil}, fn {id, message}, {flights, wake} ->
+        # Monotonic time can be negative, so a message with no failure uses `now`.
+        {_, next_at} = Map.get(state.retry, id, {0, now})
 
-          MapSet.put(flights, id)
+        cond do
+          MapSet.member?(flights, id) ->
+            {flights, wake}
+
+          next_at > now ->
+            {flights, min(wake || next_at, next_at)}
+
+          true ->
+            actor = self()
+            peer = state.config.peers[message.target]
+
+            spawn(fn ->
+              result =
+                try do
+                  Wire.send_message(peer, message.envelope)
+                catch
+                  kind, reason -> {:error, {kind, reason}}
+                end
+
+              send(actor, {:delivered, id, result})
+            end)
+
+            {MapSet.put(flights, id), wake}
         end
       end)
 
-    {:noreply, %{state | flights: flights}}
+    if state.deliver_timer, do: Process.cancel_timer(state.deliver_timer)
+    timer = if wake, do: Process.send_after(self(), :deliver, max(0, wake - now))
+    {:noreply, %{state | flights: flights, deliver_timer: timer}}
   end
 
   def handle_info({:delivered, id, result}, state) do
     state = %{state | flights: MapSet.delete(state.flights, id)}
+    outgoing = state.data.outbox[id]
 
-    case result do
-      {:ok, %{"receipt" => ^id}} ->
-        {:noreply, persist(state, %{state.data | outbox: Map.delete(state.data.outbox, id)})}
-
-      _ ->
-        Process.send_after(self(), :deliver, 50)
+    case {outgoing, delivery_outcome(id, result)} do
+      {nil, _} ->
         {:noreply, state}
+
+      {_, :delivered} ->
+        data = %{state.data | outbox: Map.delete(state.data.outbox, id)}
+        {:noreply, persist(%{state | retry: Map.delete(state.retry, id)}, data)}
+
+      {_, {:rejected, error}} ->
+        # A permanent error: stop retrying and keep a short record of the rejection.
+        record = %{"id" => id, "to" => outgoing.target, "error" => error}
+
+        data = %{
+          state.data
+          | outbox: Map.delete(state.data.outbox, id),
+            rejected: Enum.take([record | state.data.rejected], 50)
+        }
+
+        {:noreply, persist(%{state | retry: Map.delete(state.retry, id)}, data)}
+
+      {_, :retry} ->
+        {attempts, _} = Map.get(state.retry, id, {0, 0})
+        next_at = System.monotonic_time(:millisecond) + backoff(attempts + 1, state.config)
+        send(self(), :deliver)
+        {:noreply, %{state | retry: Map.put(state.retry, id, {attempts + 1, next_at})}}
     end
+  end
+
+  # Only a well-formed receipt for exactly this id, read from the connection to the
+  # expected peer, releases an outbox entry. Receipts are not signed.
+  defp delivery_outcome(id, {:ok, %{"receipt" => id} = receipt}) do
+    if is_boolean(Map.get(receipt, "duplicate", false)), do: :delivered, else: :retry
+  end
+
+  defp delivery_outcome(_id, {:ok, %{"error" => error}}) when error in @permanent,
+    do: {:rejected, error}
+
+  defp delivery_outcome(_id, {:error, :unknown_peer}), do: {:rejected, "unknown_peer"}
+  defp delivery_outcome(_id, _), do: :retry
+
+  # Capped exponential backoff with jitter: half to all of the capped delay.
+  defp backoff(attempts, config) do
+    base = Map.get(config, :retry_base_ms, 250)
+    delay = min(Map.get(config, :retry_cap_ms, 30_000), base * Integer.pow(2, attempts - 1))
+    div(delay, 2) + :rand.uniform(div(delay, 2) + 1) - 1
+  end
+
+  defp guarded(fun) do
+    {:ok, fun.()}
+  rescue
+    error -> {:error, error}
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
+  # A quarantined entry leaves the queue but keeps its dedupe digest. A request gets
+  # one processing_failed refusal; a reply, event or refusal gets no answer.
+  defp quarantine(data, entry, rest, config) do
+    message = entry.message
+    key = {message["from"], message["id"]}
+    data = %{data | queue: rest, quarantine: Map.put(data.quarantine, key, message)}
+
+    with type when is_binary(type) <- message["type"],
+         true <- String.ends_with?(type, ".requested.v1"),
+         {:ok, refused} <-
+           guarded(fn ->
+             reply(
+               data,
+               message,
+               "request.refused.v1",
+               %{"reason" => "processing_failed"},
+               config
+             )
+           end) do
+      refused
+    else
+      _ -> data
+    end
+  end
+
+  defp execute(state) do
+    active = state.data.active
+    attempts = Map.get(active, :attempts, 0) + 1
+    # Count the attempt durably first, so a task that crashes the node is given up.
+    state = persist(state, %{state.data | active: Map.put(active, :attempts, attempts)})
+    data = %{state.data | active: nil}
+    failed = %{"reason" => "processing_failed"}
+
+    result =
+      if attempts <= @max_attempts do
+        guarded(fn ->
+          {type, body} = compute(active.task, state.config.id)
+          reply(data, active.message, type, body, state.config)
+        end)
+      end
+
+    data =
+      case result do
+        {:ok, data} -> data
+        _ -> reply(data, active.message, "work.failed.v1", failed, state.config)
+      end
+
+    send(self(), :deliver)
+    persist(state, data)
   end
 
   @impl true
@@ -157,26 +297,36 @@ defmodule Desk.Federation.Actor do
     %{state | timer: timer}
   end
 
+  # An envelope that does not fit in one frame never enters the outbox.
   defp emit(data, target, type, body, config) do
     id = Wire.id()
+    envelope = Wire.envelope(config.id, target, type, body, config.key, id)
 
-    outgoing = %{
-      target: target,
-      envelope: Wire.envelope(config.id, target, type, body, config.key, id)
-    }
-
-    {%{data | outbox: Map.put(data.outbox, id, outgoing)}, id}
+    if Wire.fits?(envelope) do
+      outgoing = %{target: target, envelope: envelope}
+      {:ok, %{data | outbox: Map.put(data.outbox, id, outgoing)}, id}
+    else
+      {:error, :too_large}
+    end
   end
 
   defp reply(data, message, type, body, config) do
-    {data, id} =
-      emit(data, message["from"], type, Map.put(body, "correlation_id", message["id"]), config)
+    correlation = message["id"]
 
-    if String.starts_with?(type, "work.") do
-      fact = Wire.decode(data.outbox[id].envelope["payload"])
-      %{data | events: Enum.take(data.events ++ [fact], -200)}
-    else
-      data
+    case emit(data, message["from"], type, Map.put(body, "correlation_id", correlation), config) do
+      {:ok, data, id} ->
+        if String.starts_with?(type, "work.") do
+          fact = Wire.decode(data.outbox[id].envelope["payload"])
+          %{data | events: Enum.take(data.events ++ [fact], -200)}
+        else
+          data
+        end
+
+      {:error, :too_large} ->
+        # The reply cannot cross the wire. Send a small refusal instead.
+        refusal = %{"reason" => "message_too_large", "correlation_id" => correlation}
+        {:ok, data, _} = emit(data, message["from"], "request.refused.v1", refusal, config)
+        data
     end
   end
 
@@ -219,14 +369,15 @@ defmodule Desk.Federation.Actor do
         )
 
       true ->
-        {data, child} = emit(data, target, operation, payload, config)
+        case emit(data, target, operation, payload, config) do
+          {:ok, data, child} ->
+            pending = Map.put(data.pending, child, %{message: message, target: target})
+            submitted = %{"child" => child, "target" => target}
+            reply(%{data | pending: pending}, message, "task.submitted.v1", submitted, config)
 
-        data = %{
-          data
-          | pending: Map.put(data.pending, child, %{message: message, target: target})
-        }
-
-        reply(data, message, "task.submitted.v1", %{"child" => child, "target" => target}, config)
+          {:error, :too_large} ->
+            reply(data, message, "task.refused.v1", %{"reason" => "message_too_large"}, config)
+        end
     end
   end
 
@@ -241,7 +392,7 @@ defmodule Desk.Federation.Actor do
         reply(data, message, "task.refused.v1", %{"reason" => "not_owner_or_not_pending"}, config)
 
       {child, item} ->
-        {data, id} =
+        {:ok, data, id} =
           emit(data, item.target, "work.cancel.requested.v1", %{"request" => child}, config)
 
         %{
@@ -297,7 +448,7 @@ defmodule Desk.Federation.Actor do
       data,
       message,
       "projection.published.v1",
-      %{"events" => data.events, "tasks" => data.tasks},
+      %{"events" => data.events, "tasks" => data.tasks, "rejected" => data.rejected},
       config
     )
   end
