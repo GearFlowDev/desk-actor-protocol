@@ -1,4 +1,4 @@
-# Desk Actor Protocol — core v1 candidate
+# Actor Federation Protocol — core v1 candidate
 
 Draft: 18 December 2026. Proposed profile ID: `desk-actors/1`.
 
@@ -21,13 +21,15 @@ conformance alone.
 
 ## 2. Actors and trust
 
-There is one peer entity type: a node. Worker, desk and directory are advertised
-message behaviors. A client is a connection engine used by a node. An office is
-an authority and membership boundary, not an actor type or machine property.
+The federation has one peer type. Each agent node is an isolated actor. Worker,
+desk and directory are behaviors a node can advertise. A client is the connection
+engine used by a node. An office defines membership and authority.
 
-A node MUST accept peer influence only as messages to its inbox. No peer protocol
-may read or write its private state, invoke its methods, manipulate its processes
-or mount its files. Sending a request does not force execution. Scheduling,
+Nodes MUST communicate with one another only by sending and receiving messages
+through inboxes. This requirement applies even when two nodes share a host or
+runtime. A node MUST NOT expose its internal state, methods or rules to peers.
+Peers MUST NOT use shared memory, files, process controls or remote method calls
+to bypass the inbox. Only the receiving actor can change its own state. Scheduling,
 priority, cancellation and preemption remain local decisions. A host operator's
 out-of-band lifecycle actions are outside this protocol.
 

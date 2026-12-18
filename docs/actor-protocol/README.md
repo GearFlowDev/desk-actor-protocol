@@ -1,8 +1,10 @@
-# Desk Actor Protocol · v1 candidate
+# Actor Federation Protocol (AFP) · v1 candidate
 
 **Implementation draft · 18 December 2026 · edition 0.1**
 
-A node receives messages through one inbox. The sender can request an action and observe published outcomes. The receiver alone decides what to do. A client library provides the same connection and recovery services to a phone, a desk or a worker.
+AFP defines how autonomous agent nodes participate in a distributed system. Each node is an isolated actor with a stable identity. All communication between actors consists of messages sent to and received through inboxes. This rule applies to discovery, trust, delegation, work requests, receipts and published events.
+
+The receiver alone decides how to act. A client library provides the same connection and recovery services to a phone, a desk or a worker. The v1 wire identifier remains `desk-actors/1`. A node can participate without implementing the desk profile.
 
 Start with a client that sends a message to a thread and reconstructs its view after disconnection. It needs no executor. For example, when the client sees position 43 after 41, it retains 43, asks for the missing range and commits 42 before 43. A receipt for a post cannot fill that gap.
 
